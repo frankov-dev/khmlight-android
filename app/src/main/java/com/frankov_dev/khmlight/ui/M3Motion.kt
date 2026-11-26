@@ -9,9 +9,12 @@ import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.card.MaterialCardView
+import java.util.WeakHashMap
 import kotlin.math.abs
 
 object M3Motion {
+
+    private val runningColorAnimators = WeakHashMap<View, ValueAnimator>()
 
     val EMPHASIZED_DECELERATE = PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f)
     val EMPHASIZED_ACCELERATE = PathInterpolator(0.3f, 0.0f, 0.8f, 0.15f)
@@ -141,11 +144,12 @@ object M3Motion {
         toColor: Int,
         durationMs: Long = 260L
     ) {
+        runningColorAnimators.remove(card)?.cancel()
         if (fromColor == null || fromColor == toColor) {
             card.setCardBackgroundColor(toColor)
             return
         }
-        ValueAnimator.ofObject(ArgbEvaluator(), fromColor, toColor).apply {
+        val animator = ValueAnimator.ofObject(ArgbEvaluator(), fromColor, toColor).apply {
             duration = durationMs
             interpolator = STANDARD
             addUpdateListener { anim ->
@@ -153,6 +157,7 @@ object M3Motion {
             }
             start()
         }
+        runningColorAnimators[card] = animator
     }
 
     /**
@@ -164,11 +169,12 @@ object M3Motion {
         toColor: Int,
         durationMs: Long = 260L
     ) {
+        runningColorAnimators.remove(view)?.cancel()
         if (fromColor == null || fromColor == toColor) {
             view.setBackgroundColor(toColor)
             return
         }
-        ValueAnimator.ofObject(ArgbEvaluator(), fromColor, toColor).apply {
+        val animator = ValueAnimator.ofObject(ArgbEvaluator(), fromColor, toColor).apply {
             duration = durationMs
             interpolator = STANDARD
             addUpdateListener { anim ->
@@ -176,5 +182,6 @@ object M3Motion {
             }
             start()
         }
+        runningColorAnimators[view] = animator
     }
 }

@@ -32,6 +32,7 @@ class LocationBlocksAdapter(
 
     private val groups = mutableListOf<LocationQueueGroup>()
     private var daySchedule: DaySchedule? = null
+    private var tomorrowSchedule: DaySchedule? = null
     private var lastStructureKey: String? = null
     private var isDragging = false
 
@@ -41,7 +42,11 @@ class LocationBlocksAdapter(
 
     override fun getItemId(position: Int): Long = groups[position].queueId.hashCode().toLong()
 
-    fun submitData(newLocations: List<SavedLocation>, schedule: DaySchedule?) {
+    fun submitData(
+        newLocations: List<SavedLocation>,
+        schedule: DaySchedule?,
+        nextDaySchedule: DaySchedule? = null
+    ) {
         if (isDragging) return
         val newGroups = newLocations.groupByQueuePreservingOrder()
         val newKey = schedule?.date + "|" + newGroups.joinToString("|") { g ->
@@ -51,6 +56,7 @@ class LocationBlocksAdapter(
         lastStructureKey = newKey
 
         this.daySchedule = schedule
+        this.tomorrowSchedule = nextDaySchedule
         if (structureChanged) {
             groups.clear()
             groups.addAll(newGroups)
@@ -205,8 +211,10 @@ class LocationBlocksAdapter(
             // Hero status colors & text
             val heroBgColor: Int
             val heroFgColor: Int
+            val isTomorrow = dateKey == TimeUtils.tomorrowDateString()
             if (isToday) {
-                val liveStatus = TimeUtils.computeLiveStatus(intervals, nowMin)
+                val tomorrowInts = tomorrowSchedule?.queues?.get(group.queueId)?.intervals.orEmpty()
+                val liveStatus = TimeUtils.computeLiveStatus(intervals, nowMin, tomorrowInts)
                 if (liveStatus.isPowerOff) {
                     heroBgColor = MaterialColors.harmonizeWithPrimary(
                         ctx,
@@ -245,7 +253,7 @@ class LocationBlocksAdapter(
                             ctx.getString(R.string.no_more_outages_today)
                         }
                 }
-            } else {
+            } else if (isTomorrow) {
                 heroBgColor = MaterialColors.getColor(
                     binding.heroSection,
                     com.google.android.material.R.attr.colorSecondaryContainer
@@ -267,6 +275,18 @@ class LocationBlocksAdapter(
                         TimeUtils.formatDurationMinutes(first.durationMinutes)
                     )
                 }
+            } else {
+                // Past-date fallback when today's schedule has not been published yet after 00:00
+                heroBgColor = MaterialColors.getColor(
+                    binding.heroSection,
+                    com.google.android.material.R.attr.colorSecondaryContainer
+                )
+                heroFgColor = MaterialColors.getColor(
+                    binding.heroSection,
+                    com.google.android.material.R.attr.colorOnSecondaryContainer
+                )
+                binding.tvStatusTitle.text = TimeUtils.formatDateHeading(dateKey)
+                binding.tvStatusSubtitle.text = ctx.getString(R.string.today_not_published_fallback)
             }
 
             M3Motion.animateViewBackgroundColor(binding.heroSection, lastHeroBgColor, heroBgColor)

@@ -31,6 +31,7 @@
     <string name="status_no_outages">Без відключень</string>
     <string name="status_power_all_day">Світло буде весь день</string>
     <string name="first_outage_at">Перше відключення о %1$s (%2$s)</string>
+    <string name="today_not_published_fallback">Графік на сьогодні ще не опубліковано</string>
     <string name="until_outage">До відключення %1$s (о %2$s)</string>
     <string name="until_power_on">До включення %1$s (о %2$s)</string>
     <string name="no_more_outages_today">Більше відключень сьогодні не заплановано</string>

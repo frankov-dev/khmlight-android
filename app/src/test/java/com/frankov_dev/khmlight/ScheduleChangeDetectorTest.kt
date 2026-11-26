@@ -244,4 +244,42 @@ class ScheduleChangeDetectorTest {
             multi.nextWidgetTransitionEpochMs
         )
     }
+
+    @Test
+    fun midnightContinuationDoesNotScheduleFalse2400PowerOnOr0000Outage() {
+        val tomorrow = today.plusDays(1)
+        val feed = feedOf(
+            "2026-11-22" to mapOf("2.2" to listOf(OutageInterval("22:00", "24:00"))),
+            "2026-11-23" to mapOf("2.2" to listOf(OutageInterval("00:00", "02:00")))
+        )
+
+        // At 21:00: outage starts at 22:00 (and ends at 02:00 tomorrow), power-on is at 02:00 tomorrow (alarm at 01:45)
+        val at2100 = ScheduleChangeDetector.computeNextAlarms(
+            feed = feed,
+            queueId = "2.2",
+            leadMinutes = 15,
+            now = ZonedDateTime.of(today, LocalTime.of(21, 0), kyiv)
+        )
+        assertEquals("22:00", at2100.nextOutageWarning?.eventTimeLabel)
+        assertEquals("02:00", at2100.nextOutageWarning?.intervalEndLabel)
+        assertEquals("02:00", at2100.nextPowerOnWarning?.eventTimeLabel)
+        assertEquals(
+            ZonedDateTime.of(tomorrow, LocalTime.of(1, 45), kyiv).toInstant().toEpochMilli(),
+            at2100.nextPowerOnWarning?.triggerEpochMs
+        )
+
+        // At 23:00 (already in blackout): NO false 00:00 outage warning, power-on warning is 01:45 tomorrow
+        val at2300 = ScheduleChangeDetector.computeNextAlarms(
+            feed = feed,
+            queueId = "2.2",
+            leadMinutes = 15,
+            now = ZonedDateTime.of(today, LocalTime.of(23, 0), kyiv)
+        )
+        assertEquals(null, at2300.nextOutageWarning)
+        assertEquals("02:00", at2300.nextPowerOnWarning?.eventTimeLabel)
+        assertEquals(
+            ZonedDateTime.of(tomorrow, LocalTime.of(1, 45), kyiv).toInstant().toEpochMilli(),
+            at2300.nextPowerOnWarning?.triggerEpochMs
+        )
+    }
 }

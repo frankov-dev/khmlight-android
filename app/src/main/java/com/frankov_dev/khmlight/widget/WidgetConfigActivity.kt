@@ -61,7 +61,10 @@ class WidgetConfigActivity : AppCompatActivity() {
         }
 
         setupWindowInsets()
-        detectWidgetKind()
+        if (!detectWidgetKind()) {
+            finish()
+            return
+        }
         loadInitialConfig(savedInstanceState)
         buildShapePicker()
         buildColorPresetPicker()
@@ -96,9 +99,12 @@ class WidgetConfigActivity : AppCompatActivity() {
         }
     }
 
-    private fun detectWidgetKind() {
+    private fun detectWidgetKind(): Boolean {
         val info = AppWidgetManager.getInstance(this).getAppWidgetInfo(appWidgetId)
-        val cls = info?.provider?.className.orEmpty()
+        if (info == null || info.provider.packageName != packageName) {
+            return false
+        }
+        val cls = info.provider.className
         widgetKind = when {
             cls.endsWith("Widget1x1Provider") -> WidgetKind.W1X1
             cls.endsWith("Widget2x2Provider") -> WidgetKind.W2X2
@@ -116,6 +122,7 @@ class WidgetConfigActivity : AppCompatActivity() {
             binding.ivWidgetLivePreview.layoutParams.apply {
                 height = dp(previewHeightDp)
             }
+        return true
     }
 
     private fun loadInitialConfig(savedInstanceState: Bundle?) {

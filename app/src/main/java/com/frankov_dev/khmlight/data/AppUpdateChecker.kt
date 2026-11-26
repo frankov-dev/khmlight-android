@@ -38,7 +38,7 @@ object AppUpdateChecker {
     fun getCurrentVersionName(context: Context): String {
         return runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.1.1"
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.1.2"
     }
 
     /**
@@ -155,11 +155,14 @@ object AppUpdateChecker {
         )
     }
 
+    private val VERSION_REGEX = Regex("""\d+(?:\.\d+)*""")
+
     fun normalizeVersion(raw: String): String {
-        return raw.trim()
+        val trimmed = raw.trim()
             .removePrefix("v")
             .removePrefix("V")
             .trim()
+        return VERSION_REGEX.find(trimmed)?.value ?: trimmed
     }
 
     /**
@@ -194,12 +197,9 @@ object AppUpdateChecker {
     }
 
     private fun parseVersionParts(raw: String): List<Int> {
-        val cleaned = normalizeVersion(raw)
-            .substringBefore('-')
-            .substringBefore('+')
-        if (cleaned.isEmpty()) return emptyList()
-        return cleaned.split('.').map { part ->
-            part.filter { it.isDigit() }.toIntOrNull() ?: 0
+        val numeric = VERSION_REGEX.find(raw)?.value ?: return emptyList()
+        return numeric.split('.').map { part ->
+            part.toIntOrNull() ?: 0
         }
     }
 }

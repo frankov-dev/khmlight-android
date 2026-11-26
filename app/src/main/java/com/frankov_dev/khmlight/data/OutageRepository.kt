@@ -24,7 +24,7 @@ class OutageRepository(context: Context) {
     private val userAgent: String by lazy {
         val ver = runCatching {
             appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
-        }.getOrNull() ?: "1.1"
+        }.getOrNull() ?: "1.1.2"
         "KHMlight-Android/$ver"
     }
 

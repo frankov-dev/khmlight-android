@@ -148,4 +148,36 @@ class WidgetDataResolverTest {
         assertEquals("Черга 2.1", generic.headerLabel)
         assertEquals(R.drawable.ic_bolt, generic.iconRes)
     }
+
+    @Test
+    fun extendsActiveOutageAcrossMidnightWhenTomorrowStartsAt0000() {
+        val todayDay = DaySchedule(
+            date = "2026-11-22",
+            operationalMessage = null,
+            queues = mapOf("2.1" to QueueSchedule("2.1", listOf(OutageInterval("22:00", "24:00")), 2.0))
+        )
+        val tomorrowDay = DaySchedule(
+            date = "2026-11-23",
+            operationalMessage = null,
+            queues = mapOf("2.1" to QueueSchedule("2.1", listOf(OutageInterval("00:00", "01:30")), 1.5))
+        )
+        val feed = OutagesFeed(
+            source = "test",
+            lastUpdated = "2026-11-22T22:00:00+02:00",
+            availableDates = listOf("2026-11-23", "2026-11-22"),
+            schedules = mapOf("2026-11-22" to todayDay, "2026-11-23" to tomorrowDay)
+        )
+
+        val resolved = WidgetDataResolver.resolve(
+            feed = feed,
+            queueId = "2.1",
+            lastAppSyncMs = nowMs - 60_000L,
+            nowEpochMs = nowMs,
+            today = today,
+            nowMinute = 23 * 60
+        )
+        assertEquals("Немає світла", resolved.statusTitle)
+        assertEquals("2 год 30 хв", resolved.badgeTimerText)
+        assertEquals("01:30", resolved.nextChangeTime)
+    }
 }

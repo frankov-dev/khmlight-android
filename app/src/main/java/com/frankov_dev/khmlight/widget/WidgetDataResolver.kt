@@ -125,7 +125,9 @@ object WidgetDataResolver {
 
         val syncIsStale = lastAppSyncMs != null && (nowEpochMs - lastAppSyncMs) > STALE_THRESHOLD_MS
         val todayStr = today.toString()
+        val tomorrowStr = today.plusDays(1).toString()
         val todaySchedule = feed.schedules[todayStr]
+        val tomorrowIntervals = feed.schedules[tomorrowStr]?.queues?.get(effectiveQueueId)?.intervals.orEmpty()
 
         if (todaySchedule != null) {
             return resolveToday(
@@ -133,6 +135,7 @@ object WidgetDataResolver {
                 headerLabel = headerLabel,
                 iconRes = iconRes,
                 daySchedule = todaySchedule,
+                tomorrowIntervals = tomorrowIntervals,
                 nowMinute = nowMinute,
                 isStale = syncIsStale
             )
@@ -196,6 +199,7 @@ object WidgetDataResolver {
         headerLabel: String,
         @DrawableRes iconRes: Int,
         daySchedule: DaySchedule,
+        tomorrowIntervals: List<OutageInterval>,
         nowMinute: Int,
         isStale: Boolean
     ): ResolvedWidgetData {
@@ -224,7 +228,7 @@ object WidgetDataResolver {
         val intervals = q.intervals
         val hoursStr = TimeUtils.formatHours(q.totalHoursOff)
 
-        if (intervals.isEmpty()) {
+        if (intervals.isEmpty() && tomorrowIntervals.none { it.startMinutes == 0 }) {
             return ResolvedWidgetData(
                 queueBadge = queueId,
                 headerLabel = headerLabel,
@@ -245,7 +249,7 @@ object WidgetDataResolver {
             )
         }
 
-        val live = TimeUtils.computeLiveStatus(intervals, nowMinute)
+        val live = TimeUtils.computeLiveStatus(intervals, nowMinute, tomorrowIntervals)
         return when {
             live.isPowerOff -> {
                 val mins = live.minutesUntilChange ?: 0

@@ -124,11 +124,19 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun finish() {
         super.finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(
-            R.anim.m3_shared_axis_x_pop_enter,
-            R.anim.m3_shared_axis_x_pop_exit
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(
+                OVERRIDE_TRANSITION_CLOSE,
+                R.anim.m3_shared_axis_x_pop_enter,
+                R.anim.m3_shared_axis_x_pop_exit
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(
+                R.anim.m3_shared_axis_x_pop_enter,
+                R.anim.m3_shared_axis_x_pop_exit
+            )
+        }
     }
 
     private fun setupNotificationsSection() {
@@ -188,11 +196,18 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun requestPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !NotificationHelper.hasNotificationPermission(this)
-        ) {
-            prefs.markNotificationPermissionRequested()
-            requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (NotificationHelper.hasNotificationPermission(this)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (!prefs.hasRequestedNotificationPermission() ||
+                shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+            ) {
+                prefs.markNotificationPermissionRequested()
+                requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                openSystemNotificationSettings()
+            }
+        } else {
+            openSystemNotificationSettings()
         }
     }
 

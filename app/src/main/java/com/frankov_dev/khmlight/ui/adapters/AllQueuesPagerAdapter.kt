@@ -89,14 +89,25 @@ class AllQueuesPagerAdapter(
             binding.allQueuesTomorrowEmptyCard.visibility = View.GONE
             binding.rvAllQueuesPage.visibility = View.VISIBLE
 
-            if (!daySchedule.operationalMessage.isNullOrBlank()) {
+            val isToday = TimeUtils.isToday(daySchedule.date)
+            val fallbackNotice = if (position == 0 && !isToday) {
+                "${TimeUtils.formatDateHeading(daySchedule.date)} • ${
+                    binding.root.context.getString(com.frankov_dev.khmlight.R.string.today_not_published_fallback)
+                }"
+            } else {
+                null
+            }
+            val combinedMsg = listOfNotNull(
+                fallbackNotice,
+                daySchedule.operationalMessage?.takeIf { it.isNotBlank() }
+            ).joinToString("\n")
+
+            if (combinedMsg.isNotBlank()) {
                 binding.tvAllQueuesMessage.visibility = View.VISIBLE
-                binding.tvAllQueuesMessage.text = daySchedule.operationalMessage
+                binding.tvAllQueuesMessage.text = combinedMsg
             } else {
                 binding.tvAllQueuesMessage.visibility = View.GONE
             }
-
-            val isToday = TimeUtils.isToday(daySchedule.date)
             queueAdapter.submitData(
                 queues = daySchedule.queues.values.toList(),
                 savedLocations = savedLocations,

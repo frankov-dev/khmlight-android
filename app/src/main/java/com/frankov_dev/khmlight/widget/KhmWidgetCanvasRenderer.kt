@@ -21,17 +21,22 @@ object KhmWidgetCanvasRenderer {
         val regular: Typeface
     )
 
+    @Volatile
+    private var cachedFonts: Fonts? = null
+
     private fun loadFonts(context: Context): Fonts {
+        cachedFonts?.let { return it }
+        val appCtx = context.applicationContext
         val bold = runCatching {
-            ResourcesCompat.getFont(context, R.font.google_sans_bold)
+            ResourcesCompat.getFont(appCtx, R.font.google_sans_bold)
         }.getOrNull() ?: Typeface.DEFAULT_BOLD
         val medium = runCatching {
-            ResourcesCompat.getFont(context, R.font.google_sans_medium)
+            ResourcesCompat.getFont(appCtx, R.font.google_sans_medium)
         }.getOrNull() ?: Typeface.DEFAULT
         val regular = runCatching {
-            ResourcesCompat.getFont(context, R.font.google_sans_regular)
+            ResourcesCompat.getFont(appCtx, R.font.google_sans_regular)
         }.getOrNull() ?: Typeface.DEFAULT
-        return Fonts(bold, medium, regular)
+        return Fonts(bold, medium, regular).also { cachedFonts = it }
     }
 
     fun render(

@@ -5,10 +5,12 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityOptionsCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
@@ -69,6 +71,12 @@ class MainActivity : AppCompatActivity() {
     private var lastHistoryChipsStructureSig: String? = null
     private val historyChipsByQueue = mutableMapOf<String?, Chip>()
 
+    private val backToMyQueueCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            viewModel.selectTab(MainTab.MY_QUEUE)
+        }
+    }
+
     private val requestNotificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -84,6 +92,7 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        onBackPressedDispatcher.addCallback(this, backToMyQueueCallback)
         setupDynamicChrome()
         setupWindowInsets()
         setupTopBar()
@@ -150,12 +159,12 @@ class MainActivity : AppCompatActivity() {
         binding.topAppBar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.action_settings -> {
-                    startActivity(Intent(this, SettingsActivity::class.java))
-                    @Suppress("DEPRECATION")
-                    overridePendingTransition(
+                    val options = ActivityOptionsCompat.makeCustomAnimation(
+                        this,
                         R.anim.m3_shared_axis_x_enter,
                         R.anim.m3_shared_axis_x_exit
                     )
+                    startActivity(Intent(this, SettingsActivity::class.java), options.toBundle())
                     true
                 }
                 else -> false
@@ -389,6 +398,16 @@ class MainActivity : AppCompatActivity() {
             return
         }
         binding.errorContainer.visibility = View.GONE
+
+        backToMyQueueCallback.isEnabled = state.activeTab != MainTab.MY_QUEUE
+        val expectedNavId = when (state.activeTab) {
+            MainTab.MY_QUEUE -> R.id.nav_my_queue
+            MainTab.ALL_QUEUES -> R.id.nav_all_queues
+            MainTab.HISTORY -> R.id.nav_history
+        }
+        if (binding.bottomNav.selectedItemId != expectedNavId) {
+            binding.bottomNav.selectedItemId = expectedNavId
+        }
 
         if (lastRenderedTab != state.activeTab) {
             val fromView = when (lastRenderedTab) {

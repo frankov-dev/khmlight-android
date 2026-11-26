@@ -7,6 +7,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.os.bundleOf
+import androidx.core.text.HtmlCompat
 import com.frankov_dev.khmlight.R
 import com.frankov_dev.khmlight.data.AppReleaseInfo
 import com.frankov_dev.khmlight.data.AppUpdateChecker
@@ -61,7 +62,7 @@ class UpdateAvailableBottomSheet : BottomSheetDialogFragment() {
 
         if (changelog.isNotBlank()) {
             binding.cardUpdateChangelog.visibility = View.VISIBLE
-            binding.tvUpdateChangelog.text = changelog
+            binding.tvUpdateChangelog.text = formatReleaseMarkdown(changelog)
         } else {
             binding.cardUpdateChangelog.visibility = View.GONE
         }
@@ -106,10 +107,51 @@ class UpdateAvailableBottomSheet : BottomSheetDialogFragment() {
     }
 
     private fun openUrl(url: String) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        if (!uri.scheme.equals("https", ignoreCase = true)) return
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { startActivity(intent) }
+    }
+
+    private fun formatReleaseMarkdown(raw: String): CharSequence {
+        val lines = raw.lines()
+            .dropWhile { it.trim().startsWith("# ") }
+        val htmlLines = mutableListOf<String>()
+
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) {
+                if (htmlLines.isNotEmpty() && htmlLines.last() != "<br>") {
+                    htmlLines.add("<br>")
+                }
+                continue
+            }
+
+            var escaped = trimmed
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+
+            escaped = when {
+                escaped.startsWith("### ") -> "<b>${escaped.removePrefix("### ").trim()}</b>"
+                escaped.startsWith("## ") -> "<b>${escaped.removePrefix("## ").trim()}</b>"
+                escaped.startsWith("# ") -> "<b>${escaped.removePrefix("# ").trim()}</b>"
+                escaped.startsWith("- ") -> "• ${escaped.removePrefix("- ").trim()}"
+                escaped.startsWith("* ") -> "• ${escaped.removePrefix("* ").trim()}"
+                else -> escaped
+            }
+
+            escaped = BOLD_REGEX.replace(escaped) { "<b>${it.groupValues[1]}</b>" }
+            escaped = CODE_REGEX.replace(escaped) { it.groupValues[1] }
+            htmlLines.add(escaped)
+        }
+
+        val joined = htmlLines.joinToString("<br>")
+            .replace("(<br>){3,}".toRegex(), "<br><br>")
+            .trim()
+        return HtmlCompat.fromHtml(joined, HtmlCompat.FROM_HTML_MODE_COMPACT).trim()
     }
 
     override fun onDestroyView() {
@@ -118,6 +160,8 @@ class UpdateAvailableBottomSheet : BottomSheetDialogFragment() {
     }
 
     companion object {
+        private val BOLD_REGEX = Regex("""\*\*(.+?)\*\*""")
+        private val CODE_REGEX = Regex("""`([^`]+)`""")
         private const val ARG_CURRENT_VERSION = "current_version"
         private const val ARG_NEW_VERSION = "new_version"
         private const val ARG_CHANGELOG = "changelog"

@@ -181,35 +181,61 @@ object TimeUtils {
         return merged
     }
 
-    fun computeLiveStatus(intervals: List<OutageInterval>, nowMinute: Int = currentMinuteOfDay()): LivePowerStatus {
+    fun computeLiveStatus(
+        intervals: List<OutageInterval>,
+        nowMinute: Int = currentMinuteOfDay(),
+        tomorrowIntervals: List<OutageInterval> = emptyList()
+    ): LivePowerStatus {
         val sorted = mergeContiguousIntervals(intervals)
+        val mergedTomorrow = if (tomorrowIntervals.isNotEmpty()) {
+            mergeContiguousIntervals(tomorrowIntervals)
+        } else {
+            emptyList()
+        }
+        val tomorrowAtMidnight = mergedTomorrow.firstOrNull { it.startMinutes == 0 }
+
         val active = sorted.firstOrNull { it.containsMinute(nowMinute) }
         if (active != null) {
-            val remaining = (active.endMinutes - nowMinute).coerceAtLeast(0)
+            val continuesTomorrow = active.endMinutes >= 1440 && tomorrowAtMidnight != null
+            val remaining = if (continuesTomorrow) {
+                (1440 - nowMinute).coerceAtLeast(0) + tomorrowAtMidnight.endMinutes
+            } else {
+                (active.endMinutes - nowMinute).coerceAtLeast(0)
+            }
+            val effectiveEnd = if (continuesTomorrow) tomorrowAtMidnight.end else active.end
             return LivePowerStatus(
                 isPowerOff = true,
                 currentInterval = active,
-                nextChangeTime = active.end,
+                nextChangeTime = effectiveEnd,
                 minutesUntilChange = remaining
             )
         }
 
         val next = sorted.firstOrNull { it.startMinutes > nowMinute }
-        return if (next != null) {
-            LivePowerStatus(
+        if (next != null) {
+            return LivePowerStatus(
                 isPowerOff = false,
                 currentInterval = null,
                 nextChangeTime = next.start,
                 minutesUntilChange = (next.startMinutes - nowMinute).coerceAtLeast(0)
             )
-        } else {
-            LivePowerStatus(
+        }
+
+        if (tomorrowAtMidnight != null && nowMinute < 1440) {
+            return LivePowerStatus(
                 isPowerOff = false,
                 currentInterval = null,
-                nextChangeTime = null,
-                minutesUntilChange = null
+                nextChangeTime = "00:00",
+                minutesUntilChange = (1440 - nowMinute).coerceAtLeast(0)
             )
         }
+
+        return LivePowerStatus(
+            isPowerOff = false,
+            currentInterval = null,
+            nextChangeTime = null,
+            minutesUntilChange = null
+        )
     }
 
     private fun parseLocalDate(dateStr: String): LocalDate? {

@@ -157,7 +157,8 @@ class MyQueuePagerAdapter(
 
             binding.myQueueTomorrowEmptyCard.visibility = View.GONE
             binding.rvLocationBlocks.visibility = View.VISIBLE
-            blocksAdapter.submitData(savedLocations, daySchedule)
+            val nextDaySchedule = if (position == 0) currentFeed.schedules[tomorrowStr] else null
+            blocksAdapter.submitData(savedLocations, daySchedule, nextDaySchedule)
         }
     }
 

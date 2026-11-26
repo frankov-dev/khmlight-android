@@ -99,4 +99,35 @@ class TimeUtilsTest {
         assertEquals("14:00", status.nextChangeTime)
         assertEquals(180, status.minutesUntilChange)
     }
+
+    @Test
+    fun computeLiveStatusStitchesMidnightContinuationIntoTomorrow() {
+        val todayIntervals = listOf(OutageInterval("22:00", "24:00"))
+        val tomorrowIntervals = listOf(
+            OutageInterval("00:00", "02:00"),
+            OutageInterval("12:00", "15:00")
+        )
+        val status = TimeUtils.computeLiveStatus(
+            intervals = todayIntervals,
+            nowMinute = 23 * 60,
+            tomorrowIntervals = tomorrowIntervals
+        )
+        assertTrue(status.isPowerOff)
+        assertEquals("02:00", status.nextChangeTime)
+        assertEquals(180, status.minutesUntilChange)
+    }
+
+    @Test
+    fun computeLiveStatusDetectsUpcomingMidnightOutageStart() {
+        val todayIntervals = listOf(OutageInterval("08:00", "10:00"))
+        val tomorrowIntervals = listOf(OutageInterval("00:00", "03:00"))
+        val status = TimeUtils.computeLiveStatus(
+            intervals = todayIntervals,
+            nowMinute = 23 * 60 + 30,
+            tomorrowIntervals = tomorrowIntervals
+        )
+        assertFalse(status.isPowerOff)
+        assertEquals("00:00", status.nextChangeTime)
+        assertEquals(30, status.minutesUntilChange)
+    }
 }

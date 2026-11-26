@@ -169,62 +169,99 @@ object ScheduleChangeDetector {
 
         var bestTransitionMs: Long? = null
 
-        for (date in candidateDates) {
-            val daySchedule = feed.schedules[date.toString()] ?: continue
+        data class EpochSegment(
+            val startMs: Long,
+            val endMs: Long,
+            val startLabel: String,
+            val endLabel: String
+        )
 
-            for (queueId in allQueueIds) {
-                val intervals = daySchedule.queues[queueId]?.intervals.orEmpty()
-                val shouldNotify = queueId in notifyQueueIds
+        for (queueId in allQueueIds) {
+            val shouldNotify = queueId in notifyQueueIds
+            val rawSegments = mutableListOf<EpochSegment>()
 
-                for (interval in intervals) {
+            for (date in candidateDates) {
+                val daySchedule = feed.schedules[date.toString()] ?: continue
+                val mergedDayIntervals = TimeUtils.mergeContiguousIntervals(
+                    daySchedule.queues[queueId]?.intervals.orEmpty()
+                )
+                for (interval in mergedDayIntervals) {
                     val startMs = minuteToEpochMs(date, interval.startMinutes, zone)
                     val endMs = minuteToEpochMs(date, interval.endMinutes, zone)
-
-                    if (startMs > nowMs) {
-                        val t = startMs + 5_000L
-                        if (bestTransitionMs == null || t < bestTransitionMs) bestTransitionMs = t
-                    }
-                    if (endMs > nowMs) {
-                        val t = endMs + 5_000L
-                        if (bestTransitionMs == null || t < bestTransitionMs) bestTransitionMs = t
-                    }
-
-                    if (!shouldNotify) continue
-
-                    val outageTriggerMs = startMs - leadMinutes * 60_000L
-                    if (outageTriggerMs > nowMs) {
-                        val ev = ScheduledEvent(
-                            triggerEpochMs = outageTriggerMs,
-                            eventTimeLabel = interval.start,
-                            intervalEndLabel = interval.end,
-                            leadMinutes = leadMinutes,
-                            queueId = queueId
+                    if (endMs > startMs) {
+                        rawSegments.add(
+                            EpochSegment(
+                                startMs = startMs,
+                                endMs = endMs,
+                                startLabel = interval.start,
+                                endLabel = interval.end
+                            )
                         )
-                        if (bestOutageMs == null || outageTriggerMs < bestOutageMs) {
-                            bestOutageMs = outageTriggerMs
-                            bestOutageEvents.clear()
-                            bestOutageEvents.add(ev)
-                        } else if (outageTriggerMs == bestOutageMs && bestOutageEvents.none { it.queueId == queueId }) {
-                            bestOutageEvents.add(ev)
-                        }
                     }
+                }
+            }
 
-                    val powerOnTriggerMs = endMs - leadMinutes * 60_000L
-                    if (powerOnTriggerMs > nowMs) {
-                        val ev = ScheduledEvent(
-                            triggerEpochMs = powerOnTriggerMs,
-                            eventTimeLabel = interval.end,
-                            intervalEndLabel = interval.end,
-                            leadMinutes = leadMinutes,
-                            queueId = queueId
+            // Stitch contiguous segments across midnight (24:00 today -> 00:00 tomorrow)
+            val stitchedSegments = mutableListOf<EpochSegment>()
+            for (seg in rawSegments) {
+                val prev = stitchedSegments.lastOrNull()
+                if (prev != null && seg.startMs <= prev.endMs) {
+                    if (seg.endMs > prev.endMs) {
+                        stitchedSegments[stitchedSegments.lastIndex] = prev.copy(
+                            endMs = seg.endMs,
+                            endLabel = seg.endLabel
                         )
-                        if (bestPowerOnMs == null || powerOnTriggerMs < bestPowerOnMs) {
-                            bestPowerOnMs = powerOnTriggerMs
-                            bestPowerOnEvents.clear()
-                            bestPowerOnEvents.add(ev)
-                        } else if (powerOnTriggerMs == bestPowerOnMs && bestPowerOnEvents.none { it.queueId == queueId }) {
-                            bestPowerOnEvents.add(ev)
-                        }
+                    }
+                } else {
+                    stitchedSegments.add(seg)
+                }
+            }
+
+            for (seg in stitchedSegments) {
+                if (seg.startMs > nowMs) {
+                    val t = seg.startMs + 5_000L
+                    if (bestTransitionMs == null || t < bestTransitionMs) bestTransitionMs = t
+                }
+                if (seg.endMs > nowMs) {
+                    val t = seg.endMs + 5_000L
+                    if (bestTransitionMs == null || t < bestTransitionMs) bestTransitionMs = t
+                }
+
+                if (!shouldNotify) continue
+
+                val outageTriggerMs = seg.startMs - leadMinutes * 60_000L
+                if (outageTriggerMs > nowMs) {
+                    val ev = ScheduledEvent(
+                        triggerEpochMs = outageTriggerMs,
+                        eventTimeLabel = seg.startLabel,
+                        intervalEndLabel = seg.endLabel,
+                        leadMinutes = leadMinutes,
+                        queueId = queueId
+                    )
+                    if (bestOutageMs == null || outageTriggerMs < bestOutageMs) {
+                        bestOutageMs = outageTriggerMs
+                        bestOutageEvents.clear()
+                        bestOutageEvents.add(ev)
+                    } else if (outageTriggerMs == bestOutageMs && bestOutageEvents.none { it.queueId == queueId }) {
+                        bestOutageEvents.add(ev)
+                    }
+                }
+
+                val powerOnTriggerMs = seg.endMs - leadMinutes * 60_000L
+                if (powerOnTriggerMs > nowMs) {
+                    val ev = ScheduledEvent(
+                        triggerEpochMs = powerOnTriggerMs,
+                        eventTimeLabel = seg.endLabel,
+                        intervalEndLabel = seg.endLabel,
+                        leadMinutes = leadMinutes,
+                        queueId = queueId
+                    )
+                    if (bestPowerOnMs == null || powerOnTriggerMs < bestPowerOnMs) {
+                        bestPowerOnMs = powerOnTriggerMs
+                        bestPowerOnEvents.clear()
+                        bestPowerOnEvents.add(ev)
+                    } else if (powerOnTriggerMs == bestPowerOnMs && bestPowerOnEvents.none { it.queueId == queueId }) {
+                        bestPowerOnEvents.add(ev)
                     }
                 }
             }
