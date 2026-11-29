@@ -3,123 +3,323 @@ package com.frankov_dev.khmlight.data
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class ParsedCurrentPayload(
+    val source: String,
+    val stateHash: String?,
+    val dataHash: String?,
+    val updatedAt: String,
+    val todayDate: String?,
+    val todayStatus: String,
+    val todayDay: DaySchedule?,
+    val tomorrowDate: String?,
+    val tomorrowStatus: String,
+    val tomorrowDay: DaySchedule?,
+    val availableDates: List<String>
+)
+
 object OutageJsonParser {
 
-    fun parseStatusJson(rawJson: String): FeedStatus {
+    const val STATUS_UNAVAILABLE = "UNAVAILABLE"
+    const val STATUS_ACTIVE = "ACTIVE"
+    const val STATUS_NO_OUTAGES = "NO_OUTAGES"
+
+    /**
+     * Parses `GET /health` to extract the live Cron check timestamp (`lastCheckedAt`, fallback `lastSuccessAt`).
+     */
+    fun parseHealthLastChecked(rawJson: String): String? {
         val root = JSONObject(rawJson)
-        val datesArr = root.optJSONArray("available_dates") ?: JSONArray()
-        val dates = mutableListOf<String>()
-        for (i in 0 until datesArr.length()) {
-            val d = datesArr.optString(i, "").trim()
-            if (d.isNotEmpty()) dates.add(d)
-        }
-        return FeedStatus(
+        return optNullableString(root, "lastCheckedAt")
+            ?: optNullableString(root, "lastSuccessAt")
+    }
+
+    /**
+     * Parses `GET /api/current` (today + tomorrow + availableDates).
+     */
+    fun parseCurrentResponse(rawJson: String): ParsedCurrentPayload {
+        val root = JSONObject(rawJson)
+        val todayObj = root.optJSONObject("today")
+        val tomorrowObj = root.optJSONObject("tomorrow")
+
+        val todayDate = todayObj?.let { optNullableString(it, "date") }
+        val todayStatus = todayObj?.optString("status", STATUS_UNAVAILABLE) ?: STATUS_UNAVAILABLE
+        val todayDay = todayObj?.let { parseApiDayView(it) }
+
+        val tomorrowDate = tomorrowObj?.let { optNullableString(it, "date") }
+        val tomorrowStatus = tomorrowObj?.optString("status", STATUS_UNAVAILABLE) ?: STATUS_UNAVAILABLE
+        val tomorrowDay = tomorrowObj?.let { parseApiDayView(it) }
+
+        return ParsedCurrentPayload(
             source = root.optString("source", ""),
-            lastUpdated = root.optString("last_updated", ""),
-            scheduleHash = root.optString("schedule_hash", "").trim(),
-            latestDate = optNullableString(root, "latest_date"),
-            todayDate = optNullableString(root, "today_date"),
-            tomorrowDate = optNullableString(root, "tomorrow_date"),
-            hasTomorrow = root.optBoolean("has_tomorrow", false),
-            availableDates = dates
+            stateHash = optNullableString(root, "stateHash"),
+            dataHash = optNullableString(root, "dataHash"),
+            updatedAt = root.optString("updatedAt", ""),
+            todayDate = todayDate,
+            todayStatus = todayStatus,
+            todayDay = todayDay,
+            tomorrowDate = tomorrowDate,
+            tomorrowStatus = tomorrowStatus,
+            tomorrowDay = tomorrowDay,
+            availableDates = parseStringList(root.optJSONArray("availableDates"))
         )
     }
 
     /**
-     * Parses single-day convenience files (`today.json`, `tomorrow.json`, `latest.json`, `schedules/YYYY-MM-DD.json`).
-     * Returns null if `available == false` (e.g., `tomorrow.json` before publication) or if queues are missing.
+     * Parses `GET /api/schedules` (up to 14 active days without full revision arrays).
      */
-    fun parseSingleDayJson(rawJson: String): Pair<DaySchedule?, String?> {
-        val root = JSONObject(rawJson)
-        val hash = optNullableString(root, "schedule_hash")
-        if (root.has("available") && !root.optBoolean("available", true)) {
-            return null to hash
-        }
-        if (!root.has("date") || !root.has("queues")) {
-            return null to hash
-        }
-        val day = parseDayObject(root)
-        return (if (day.date.isNotBlank() && day.queues.isNotEmpty()) day else null) to hash
-    }
-
-    fun parseOutagesJson(rawJson: String): OutagesFeed {
+    fun parseSchedulesListResponse(rawJson: String): OutagesFeed {
         val root = JSONObject(rawJson)
         val source = root.optString("source", "")
-        val lastUpdated = root.optString("last_updated", "")
-        val scheduleHash = optNullableString(root, "schedule_hash")
+        val stateHash = optNullableString(root, "stateHash")
+        val dataHash = optNullableString(root, "dataHash")
+        val updatedAt = root.optString("updatedAt", "")
+        val parsedDates = parseStringList(root.optJSONArray("availableDates"))
 
-        // Support both outages.json (multi-day) and latest.json/today.json (single-day)
-        if (!root.has("schedules") && root.has("date") && root.has("queues")) {
-            val day = parseDayObject(root)
-            return OutagesFeed(
-                source = source,
-                lastUpdated = lastUpdated,
-                availableDates = if (day.date.isNotBlank()) listOf(day.date) else emptyList(),
-                schedules = if (day.date.isNotBlank()) mapOf(day.date to day) else emptyMap(),
-                scheduleHash = scheduleHash
-            )
-        }
-
-        val datesArray = root.optJSONArray("available_dates") ?: JSONArray()
-        val parsedDates = mutableListOf<String>()
-        for (i in 0 until datesArray.length()) {
-            val d = datesArray.optString(i)
-            if (d.isNotBlank()) parsedDates.add(d)
-        }
-
-        val schedulesObj = root.optJSONObject("schedules") ?: JSONObject()
         val schedulesMap = linkedMapOf<String, DaySchedule>()
-        val keys = schedulesObj.keys()
-        while (keys.hasNext()) {
-            val dateKey = keys.next()
-            val dayObj = schedulesObj.optJSONObject(dateKey) ?: continue
-            val day = parseDayObject(dayObj, fallbackDate = dateKey)
+        val schedulesArr = root.optJSONArray("schedules") ?: JSONArray()
+        for (i in 0 until schedulesArr.length()) {
+            val dayObj = schedulesArr.optJSONObject(i) ?: continue
+            val day = parseApiDayView(dayObj) ?: continue
             schedulesMap[day.date] = day
         }
 
         val availableDates = if (parsedDates.isNotEmpty()) {
-            parsedDates.filter { schedulesMap.containsKey(it) }
+            val valid = parsedDates.filter { schedulesMap.containsKey(it) }
+            if (valid.isNotEmpty()) valid else schedulesMap.keys.sortedDescending()
         } else {
             schedulesMap.keys.sortedDescending()
         }
 
         return OutagesFeed(
             source = source,
-            lastUpdated = lastUpdated,
+            lastUpdated = updatedAt,
             availableDates = availableDates,
             schedules = schedulesMap,
-            scheduleHash = scheduleHash
+            scheduleHash = stateHash,
+            dataHash = dataHash
         )
     }
 
-    private fun parseDayObject(obj: JSONObject, fallbackDate: String = ""): DaySchedule {
-        val date = obj.optString("date", fallbackDate).ifBlank { fallbackDate }
-        val message = optNullableString(obj, "operational_message")
-        val queuesMap = parseQueuesObject(obj.optJSONObject("queues"))
+    /**
+     * Parses `GET /api/schedules/:date` and reconstructs full snapshots from sparse `revisions`.
+     * `revNo: 1` contains all 12 initial subqueues; `revNo: 2+` contain only changed subqueues.
+     */
+    fun parseDayDetailResponse(rawJson: String): DaySchedule? {
+        val root = JSONObject(rawJson)
+        val date = optNullableString(root, "date") ?: return null
+        val status = root.optString("status", STATUS_ACTIVE)
+        if (status == STATUS_UNAVAILABLE || root.isNull("queues")) return null
 
-        val revisions = mutableListOf<ScheduleRevision>()
-        val prevArr = obj.optJSONArray("previous_schedules")
-        if (prevArr != null) {
-            for (i in 0 until prevArr.length()) {
-                val revObj = prevArr.optJSONObject(i) ?: continue
-                val revMsg = optNullableString(revObj, "operational_message")
-                val revQueues = parseQueuesObject(revObj.optJSONObject("queues"))
-                if (revQueues.isNotEmpty()) {
-                    revisions.add(
-                        ScheduleRevision(
-                            operationalMessage = revMsg,
-                            queues = revQueues
+        val queuesObj = root.optJSONObject("queues") ?: return null
+        val activeQueues = parseQueuesObject(queuesObj)
+        if (activeQueues.isEmpty()) return null
+
+        val message = optNullableString(root, "message")
+        val revisionCount = root.optInt("revisionCount", 1).coerceAtLeast(1)
+
+        val revisionsArr = root.optJSONArray("revisions")
+        val rawRevisions = mutableListOf<RawSparseRevision>()
+        if (revisionsArr != null) {
+            for (i in 0 until revisionsArr.length()) {
+                val revObj = revisionsArr.optJSONObject(i) ?: continue
+                val revNo = revObj.optInt("revNo", i + 1)
+                val recordedAt = optNullableString(revObj, "recordedAt")
+                val revMsg = optNullableString(revObj, "message")
+                val changedQueues = parseQueuesObject(revObj.optJSONObject("changedQueues"))
+                if (changedQueues.isNotEmpty()) {
+                    rawRevisions.add(
+                        RawSparseRevision(
+                            revNo = revNo,
+                            recordedAt = recordedAt,
+                            message = revMsg,
+                            changedQueues = changedQueues
                         )
                     )
                 }
             }
         }
 
+        rawRevisions.sortBy { it.revNo }
+
+        val runningState = linkedMapOf<String, QueueSchedule>()
+        val fullSnapshots = mutableListOf<ScheduleRevision>()
+        for (rev in rawRevisions) {
+            runningState.putAll(rev.changedQueues)
+            if (runningState.isNotEmpty()) {
+                fullSnapshots.add(
+                    ScheduleRevision(
+                        operationalMessage = rev.message,
+                        queues = LinkedHashMap(runningState),
+                        revNo = rev.revNo,
+                        recordedAt = rev.recordedAt
+                    )
+                )
+            }
+        }
+
+        // Latest snapshot corresponds to activeQueues; earlier ones (newest-first) are previousSchedules
+        val previousSchedules = if (fullSnapshots.size > 1) {
+            fullSnapshots.dropLast(1).asReversed()
+        } else {
+            emptyList()
+        }
+
+        val allChangedQueues = linkedSetOf<String>()
+        for ((qId, currentQ) in activeQueues) {
+            val currentSig = currentQ.intervalsSignature()
+            if (previousSchedules.any { rev -> rev.queues[qId]?.intervalsSignature() != null && rev.queues[qId]?.intervalsSignature() != currentSig }) {
+                allChangedQueues.add(qId)
+            }
+        }
+
         return DaySchedule(
             date = date,
             operationalMessage = message,
-            queues = queuesMap,
-            previousSchedules = revisions
+            queues = activeQueues,
+            previousSchedules = previousSchedules,
+            revisionCount = maxOf(revisionCount, fullSnapshots.size),
+            changedQueues = allChangedQueues,
+            status = status,
+            revisionsLoaded = true
+        )
+    }
+
+    /**
+     * Parses local disk cache (`outages_cache_v2.json`).
+     */
+    fun parseCacheJson(rawJson: String): OutagesFeed {
+        val root = JSONObject(rawJson)
+        val source = root.optString("source", "")
+        val updatedAt = root.optString("updatedAt", "")
+        val stateHash = optNullableString(root, "stateHash")
+        val dataHash = optNullableString(root, "dataHash")
+        val parsedDates = parseStringList(root.optJSONArray("availableDates"))
+
+        val schedulesMap = linkedMapOf<String, DaySchedule>()
+        val schedulesArr = root.optJSONArray("schedules") ?: JSONArray()
+        for (i in 0 until schedulesArr.length()) {
+            val dayObj = schedulesArr.optJSONObject(i) ?: continue
+            val day = parseCachedDayObject(dayObj) ?: continue
+            schedulesMap[day.date] = day
+        }
+
+        val availableDates = if (parsedDates.isNotEmpty()) {
+            val valid = parsedDates.filter { schedulesMap.containsKey(it) }
+            if (valid.isNotEmpty()) valid else schedulesMap.keys.sortedDescending()
+        } else {
+            schedulesMap.keys.sortedDescending()
+        }
+
+        return OutagesFeed(
+            source = source,
+            lastUpdated = updatedAt,
+            availableDates = availableDates,
+            schedules = schedulesMap,
+            scheduleHash = stateHash,
+            dataHash = dataHash
+        )
+    }
+
+    /**
+     * Encodes [OutagesFeed] (including any reconstructed `previousSchedules`) to compact V2 JSON.
+     */
+    fun encodeCacheJson(feed: OutagesFeed): String {
+        val root = JSONObject()
+        root.put("version", 2)
+        root.put("source", feed.source)
+        root.put("updatedAt", feed.lastUpdated)
+        root.put("stateHash", feed.scheduleHash ?: JSONObject.NULL)
+        root.put("dataHash", feed.dataHash ?: JSONObject.NULL)
+
+        val datesArr = JSONArray()
+        for (d in feed.availableDates) datesArr.put(d)
+        root.put("availableDates", datesArr)
+
+        val schedulesArr = JSONArray()
+        val orderedDates = if (feed.availableDates.isNotEmpty()) {
+            (feed.availableDates + feed.schedules.keys).distinct()
+        } else {
+            feed.schedules.keys.sortedDescending()
+        }
+
+        for (dateKey in orderedDates) {
+            val day = feed.schedules[dateKey] ?: continue
+            val dayObj = JSONObject()
+            dayObj.put("date", day.date)
+            dayObj.put("status", day.status)
+            dayObj.put("message", day.operationalMessage ?: JSONObject.NULL)
+            dayObj.put("revisionCount", day.revisionCount)
+            dayObj.put("revisionsLoaded", day.revisionsLoaded || day.previousSchedules.isNotEmpty())
+
+            val changedArr = JSONArray()
+            for (qId in day.changedQueues) changedArr.put(qId)
+            dayObj.put("changedQueues", changedArr)
+            dayObj.put("queues", encodeQueuesObject(day.queues))
+
+            if (day.previousSchedules.isNotEmpty()) {
+                val prevArr = JSONArray()
+                for (rev in day.previousSchedules) {
+                    val revObj = JSONObject()
+                    revObj.put("revNo", rev.revNo)
+                    revObj.put("recordedAt", rev.recordedAt ?: JSONObject.NULL)
+                    revObj.put("message", rev.operationalMessage ?: JSONObject.NULL)
+                    revObj.put("queues", encodeQueuesObject(rev.queues))
+                    prevArr.put(revObj)
+                }
+                dayObj.put("previousSchedules", prevArr)
+            }
+            schedulesArr.put(dayObj)
+        }
+        root.put("schedules", schedulesArr)
+        return root.toString()
+    }
+
+    private fun parseApiDayView(obj: JSONObject): DaySchedule? {
+        val date = optNullableString(obj, "date") ?: return null
+        val status = obj.optString("status", STATUS_ACTIVE)
+        if (status == STATUS_UNAVAILABLE || obj.isNull("queues")) return null
+
+        val queuesObj = obj.optJSONObject("queues") ?: return null
+        val queues = parseQueuesObject(queuesObj)
+        if (queues.isEmpty()) return null
+
+        val message = optNullableString(obj, "message")
+        val revisionCount = obj.optInt("revisionCount", 1).coerceAtLeast(0)
+        val changedQueues = parseStringList(obj.optJSONArray("changedQueues")).toSet()
+
+        return DaySchedule(
+            date = date,
+            operationalMessage = message,
+            queues = queues,
+            previousSchedules = emptyList(),
+            revisionCount = revisionCount,
+            changedQueues = changedQueues,
+            status = status
+        )
+    }
+
+    private fun parseCachedDayObject(obj: JSONObject): DaySchedule? {
+        val base = parseApiDayView(obj) ?: return null
+        val revisionsLoaded = obj.optBoolean("revisionsLoaded", false)
+        val prevArr = obj.optJSONArray("previousSchedules")
+            ?: return base.copy(revisionsLoaded = revisionsLoaded)
+        val prevList = mutableListOf<ScheduleRevision>()
+        for (i in 0 until prevArr.length()) {
+            val revObj = prevArr.optJSONObject(i) ?: continue
+            val revQueues = parseQueuesObject(revObj.optJSONObject("queues"))
+            if (revQueues.isNotEmpty()) {
+                prevList.add(
+                    ScheduleRevision(
+                        operationalMessage = optNullableString(revObj, "message"),
+                        queues = revQueues,
+                        revNo = revObj.optInt("revNo", 0),
+                        recordedAt = optNullableString(revObj, "recordedAt")
+                    )
+                )
+            }
+        }
+        return base.copy(
+            previousSchedules = prevList,
+            revisionsLoaded = revisionsLoaded || prevList.isNotEmpty()
         )
     }
 
@@ -127,9 +327,9 @@ object OutageJsonParser {
         if (queuesObj == null) return emptyMap()
         val queuesMap = linkedMapOf<String, QueueSchedule>()
         val queueIds = mutableListOf<String>()
-        val qKeys = queuesObj.keys()
-        while (qKeys.hasNext()) {
-            queueIds.add(qKeys.next())
+        val keys = queuesObj.keys()
+        while (keys.hasNext()) {
+            queueIds.add(keys.next())
         }
         queueIds.sort()
 
@@ -138,60 +338,27 @@ object OutageJsonParser {
             val intervalsArr = qObj.optJSONArray("intervals") ?: JSONArray()
             val intervals = mutableListOf<OutageInterval>()
             for (i in 0 until intervalsArr.length()) {
-                val iObj = intervalsArr.optJSONObject(i) ?: continue
-                val start = iObj.optString("start", "")
-                val end = iObj.optString("end", "")
-                val type = iObj.optString("type", "base")
-                if (start.isNotBlank() && end.isNotBlank()) {
-                    intervals.add(OutageInterval(start = start, end = end, type = type))
+                val tuple = intervalsArr.optJSONArray(i) ?: continue
+                if (tuple.length() < 2) continue
+                val startMin = tuple.optInt(0, -1)
+                val endMin = tuple.optInt(1, -1)
+                if (startMin in 0..1439 && endMin in (startMin + 1)..1440) {
+                    intervals.add(OutageInterval.fromMinutes(startMin, endMin))
                 }
             }
-            val totalHours = qObj.optDouble("total_hours_off", 0.0)
+            val sortedIntervals = intervals.sortedBy { it.startMinutes }
+            val offMinutes = if (qObj.has("offMinutes") && !qObj.isNull("offMinutes")) {
+                qObj.optInt("offMinutes", 0).coerceIn(0, 1440)
+            } else {
+                sortedIntervals.sumOf { it.durationMinutes }.coerceIn(0, 1440)
+            }
             queuesMap[queueId] = QueueSchedule(
                 queueId = queueId,
-                intervals = intervals.sortedBy { it.startMinutes },
-                totalHoursOff = totalHours
+                intervals = sortedIntervals,
+                totalHoursOff = offMinutes / 60.0
             )
         }
         return queuesMap
-    }
-
-    private fun optNullableString(obj: JSONObject, key: String): String? {
-        if (!obj.has(key) || obj.isNull(key)) return null
-        return obj.optString(key, "").takeIf { it.isNotBlank() }
-    }
-
-    fun encodeOutagesJson(feed: OutagesFeed): String {
-        val root = JSONObject()
-        root.put("source", feed.source)
-        root.put("last_updated", feed.lastUpdated)
-        if (!feed.scheduleHash.isNullOrBlank()) {
-            root.put("schedule_hash", feed.scheduleHash)
-        }
-        val datesArr = JSONArray()
-        for (d in feed.availableDates) datesArr.put(d)
-        root.put("available_dates", datesArr)
-
-        val schedulesObj = JSONObject()
-        for ((dateKey, day) in feed.schedules) {
-            val dayObj = JSONObject()
-            dayObj.put("date", day.date)
-            dayObj.put("operational_message", day.operationalMessage ?: JSONObject.NULL)
-            dayObj.put("queues", encodeQueuesObject(day.queues))
-            if (day.previousSchedules.isNotEmpty()) {
-                val prevArr = JSONArray()
-                for (rev in day.previousSchedules) {
-                    val revObj = JSONObject()
-                    revObj.put("operational_message", rev.operationalMessage ?: JSONObject.NULL)
-                    revObj.put("queues", encodeQueuesObject(rev.queues))
-                    prevArr.put(revObj)
-                }
-                dayObj.put("previous_schedules", prevArr)
-            }
-            schedulesObj.put(dateKey, dayObj)
-        }
-        root.put("schedules", schedulesObj)
-        return root.toString()
     }
 
     private fun encodeQueuesObject(queues: Map<String, QueueSchedule>): JSONObject {
@@ -200,16 +367,37 @@ object OutageJsonParser {
             val qObj = JSONObject()
             val intArr = JSONArray()
             for (interval in qSchedule.intervals) {
-                val iObj = JSONObject()
-                iObj.put("start", interval.start)
-                iObj.put("end", interval.end)
-                iObj.put("type", interval.type)
-                intArr.put(iObj)
+                val tuple = JSONArray()
+                tuple.put(interval.startMinutes)
+                tuple.put(interval.endMinutes)
+                intArr.put(tuple)
             }
             qObj.put("intervals", intArr)
-            qObj.put("total_hours_off", qSchedule.totalHoursOff)
+            qObj.put("offMinutes", qSchedule.offMinutes)
             queuesObj.put(qId, qObj)
         }
         return queuesObj
     }
+
+    private fun parseStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val result = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "").trim()
+            if (s.isNotEmpty()) result.add(s)
+        }
+        return result
+    }
+
+    private fun optNullableString(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return obj.optString(key, "").takeIf { it.isNotBlank() }
+    }
+
+    private data class RawSparseRevision(
+        val revNo: Int,
+        val recordedAt: String?,
+        val message: String?,
+        val changedQueues: Map<String, QueueSchedule>
+    )
 }

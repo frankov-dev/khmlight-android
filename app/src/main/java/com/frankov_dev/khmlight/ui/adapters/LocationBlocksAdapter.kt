@@ -165,7 +165,7 @@ class LocationBlocksAdapter(
                 }
             }
 
-            // Compact clickable revision diff pill (shown ONLY if this queue's intervals changed vs previous_schedules)
+            // Compact clickable revision diff pill (shown ONLY if this queue's intervals changed across revisions)
             val revDiff = schedule.computeQueueDiff(group.queueId)
             if (revDiff != null) {
                 binding.cardRevisionDiffBanner.visibility = View.VISIBLE

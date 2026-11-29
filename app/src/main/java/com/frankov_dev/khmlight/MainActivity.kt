@@ -636,7 +636,11 @@ class MainActivity : AppCompatActivity() {
     private fun openHistoryDaySheet(day: DaySchedule) {
         val tag = "history_day"
         if (supportFragmentManager.findFragmentByTag(tag) != null || supportFragmentManager.isStateSaved) return
-        HistoryDayBottomSheet.newInstance(day, viewModel.uiState.value.savedLocations)
+        val state = viewModel.uiState.value
+        val filterQueueId = state.historyFilterLocationId?.let { filterId ->
+            state.savedLocations.firstOrNull { it.id == filterId }?.queueId
+        }
+        HistoryDayBottomSheet.newInstance(day, state.savedLocations, filterQueueId)
             .show(supportFragmentManager, tag)
     }
 }

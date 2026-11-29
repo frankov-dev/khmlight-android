@@ -159,19 +159,21 @@ class PrefsManager(context: Context) {
         prefs.edit().putLong(KEY_LAST_APP_SYNC_MS, epochMs).apply()
     }
 
-    fun getLastEtag(): String? = prefs.getString(KEY_LAST_ETAG, null)
+    fun getApiSchedulesEtag(): String? = prefs.getString(KEY_API_SCHEDULES_ETAG, null)
 
-    fun setLastEtag(etag: String?) {
+    fun setApiSchedulesEtag(etag: String?) {
         prefs.edit().apply {
-            if (etag.isNullOrBlank()) remove(KEY_LAST_ETAG) else putString(KEY_LAST_ETAG, etag)
+            if (etag.isNullOrBlank()) remove(KEY_API_SCHEDULES_ETAG)
+            else putString(KEY_API_SCHEDULES_ETAG, etag)
         }.apply()
     }
 
-    fun getLastStatusEtag(): String? = prefs.getString(KEY_LAST_STATUS_ETAG, null)
+    fun getApiCurrentEtag(): String? = prefs.getString(KEY_API_CURRENT_ETAG, null)
 
-    fun setLastStatusEtag(etag: String?) {
+    fun setApiCurrentEtag(etag: String?) {
         prefs.edit().apply {
-            if (etag.isNullOrBlank()) remove(KEY_LAST_STATUS_ETAG) else putString(KEY_LAST_STATUS_ETAG, etag)
+            if (etag.isNullOrBlank()) remove(KEY_API_CURRENT_ETAG)
+            else putString(KEY_API_CURRENT_ETAG, etag)
         }.apply()
     }
 
@@ -181,6 +183,22 @@ class PrefsManager(context: Context) {
         prefs.edit().apply {
             if (hash.isNullOrBlank()) remove(KEY_LAST_SCHEDULE_HASH) else putString(KEY_LAST_SCHEDULE_HASH, hash)
         }.apply()
+    }
+
+    fun getLastDataHash(): String? = prefs.getString(KEY_LAST_DATA_HASH, null)
+
+    fun setLastDataHash(hash: String?) {
+        prefs.edit().apply {
+            if (hash.isNullOrBlank()) remove(KEY_LAST_DATA_HASH) else putString(KEY_LAST_DATA_HASH, hash)
+        }.apply()
+    }
+
+    fun cleanupLegacySyncPrefs() {
+        prefs.edit()
+            .remove("last_outages_etag")
+            .remove("last_status_etag")
+            .remove("last_schedule_hash")
+            .apply()
     }
 
     fun getLastServerUpdatedIso(): String? = prefs.getString(KEY_LAST_SERVER_UPDATED, null)
@@ -311,9 +329,10 @@ class PrefsManager(context: Context) {
         private const val KEY_HISTORY_FILTER_LOC_ID = "history_filter_loc_id"
         private const val HISTORY_FILTER_ALL = "__ALL__"
         private const val KEY_LAST_APP_SYNC_MS = "last_app_sync_ms"
-        private const val KEY_LAST_ETAG = "last_outages_etag"
-        private const val KEY_LAST_STATUS_ETAG = "last_status_etag"
-        private const val KEY_LAST_SCHEDULE_HASH = "last_schedule_hash"
+        private const val KEY_API_SCHEDULES_ETAG = "api_schedules_etag_v2"
+        private const val KEY_API_CURRENT_ETAG = "api_current_etag_v2"
+        private const val KEY_LAST_SCHEDULE_HASH = "api_state_hash_v2"
+        private const val KEY_LAST_DATA_HASH = "api_data_hash_v2"
         private const val KEY_LAST_SERVER_UPDATED = "last_server_updated_iso"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
         private const val KEY_SKIPPED_UPDATE_VERSION = "skipped_update_version"

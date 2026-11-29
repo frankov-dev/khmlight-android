@@ -18,7 +18,7 @@ class SyncScheduleWorker(
         val prefs = PrefsManager(applicationContext)
 
         val oldFeed = repo.loadCachedFeed().first
-        val fetchResult = repo.fetchFeed()
+        val fetchResult = repo.fetchCurrentFeed()
         val newFeed = fetchResult.feed ?: return Result.retry()
 
         val enabledLocations = prefs.getSavedLocations().filter { it.notifyEnabled }

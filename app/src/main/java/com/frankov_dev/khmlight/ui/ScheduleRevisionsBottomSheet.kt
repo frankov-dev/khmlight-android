@@ -11,7 +11,10 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.os.bundleOf
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.frankov_dev.khmlight.R
 import com.frankov_dev.khmlight.data.QueueRevisionDiff
 import com.frankov_dev.khmlight.data.QueueSchedule
@@ -23,6 +26,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
+import kotlinx.coroutines.launch
 
 class ScheduleRevisionsBottomSheet : BottomSheetDialogFragment() {
 
@@ -54,12 +58,12 @@ class ScheduleRevisionsBottomSheet : BottomSheetDialogFragment() {
         val resolvedDateKey = dateKey.ifBlank { arguments?.getString(ARG_DATE_KEY).orEmpty() }
         dateKey = resolvedDateKey
         val argQueueId = arguments?.getString(ARG_QUEUE_ID)
+        val vm = runCatching {
+            ViewModelProvider(requireActivity())[MainViewModel::class.java]
+        }.getOrNull()
         val d = diff
             ?: run {
                 if (resolvedDateKey.isNotBlank() && !argQueueId.isNullOrBlank()) {
-                    val vm = runCatching {
-                        ViewModelProvider(requireActivity())[MainViewModel::class.java]
-                    }.getOrNull()
                     vm?.uiState?.value?.feed?.schedules?.get(resolvedDateKey)?.computeQueueDiff(argQueueId)
                 } else {
                     null
@@ -70,7 +74,43 @@ class ScheduleRevisionsBottomSheet : BottomSheetDialogFragment() {
                 return
             }
 
-        val ctx = requireContext()
+        val needsLazyLoad = d.previousVersions.isEmpty() && resolvedDateKey.isNotBlank()
+        renderDiff(d, isLoadingPrevious = needsLazyLoad)
+
+        if (needsLazyLoad && vm != null) {
+            var renderedFullRevisions = false
+            vm.ensureDayRevisionsLoaded(resolvedDateKey) { loaded ->
+                if (!loaded && !renderedFullRevisions && isAdded && _binding != null && diff?.previousVersions.isNullOrEmpty()) {
+                    renderDiff(d, isLoadingPrevious = false, loadFailed = true)
+                }
+            }
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    vm.uiState.collect { state ->
+                        if (renderedFullRevisions) return@collect
+                        val updatedDay = state.feed?.schedules?.get(resolvedDateKey) ?: return@collect
+                        if (updatedDay.previousSchedules.isNotEmpty()) {
+                            val updatedDiff = updatedDay.computeQueueDiff(d.queueId)
+                            if (updatedDiff != null && updatedDiff.previousVersions.isNotEmpty()) {
+                                renderedFullRevisions = true
+                                diff = updatedDiff
+                                renderDiff(updatedDiff, isLoadingPrevious = false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        M3Motion.attachPressSpring(binding.btnCloseRevisions)
+        binding.btnCloseRevisions.setOnClickListener { dismiss() }
+    }
+
+    private fun renderDiff(
+        d: QueueRevisionDiff,
+        isLoadingPrevious: Boolean,
+        loadFailed: Boolean = false
+    ) {
         binding.tvRevisionSheetTitle.text =
             "${getString(R.string.queue_format, d.queueId)} • Зміни графіка"
         binding.tvRevisionSheetDate.text = TimeUtils.formatDateHeading(dateKey)
@@ -95,6 +135,25 @@ class ScheduleRevisionsBottomSheet : BottomSheetDialogFragment() {
         )
         binding.llRevisionsContainer.addView(currentCard)
 
+        if ((isLoadingPrevious || loadFailed) && d.previousVersions.isEmpty()) {
+            val density = resources.displayMetrics.density
+            val onSurfaceVariant = MaterialColors.getColor(
+                binding.root,
+                com.google.android.material.R.attr.colorOnSurfaceVariant
+            )
+            val tvStatus = TextView(requireContext()).apply {
+                text = getString(
+                    if (loadFailed) R.string.error_loading else R.string.revisions_loading
+                )
+                textSize = 13.5f
+                gravity = Gravity.CENTER
+                setTextColor(onSurfaceVariant)
+                setPadding(0, (16 * density).toInt(), 0, (8 * density).toInt())
+            }
+            binding.llRevisionsContainer.addView(tvStatus)
+            return
+        }
+
         // 2. Previous revisions for the same day
         d.previousVersions.forEachIndexed { idx, prev ->
             val label = if (d.previousVersions.size == 1) {
@@ -111,9 +170,6 @@ class ScheduleRevisionsBottomSheet : BottomSheetDialogFragment() {
             )
             binding.llRevisionsContainer.addView(prevCard)
         }
-
-        M3Motion.attachPressSpring(binding.btnCloseRevisions)
-        binding.btnCloseRevisions.setOnClickListener { dismiss() }
     }
 
     private fun buildVersionCard(

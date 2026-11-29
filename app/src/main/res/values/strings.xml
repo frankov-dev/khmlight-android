@@ -40,7 +40,7 @@
     <string name="tomorrow_not_published_subtitle">Зазвичай Хмельницькобленерго публікує графік на наступний день увечері. Потягніть вниз, щоб перевірити оновлення.</string>
     <string name="total_hours_off">Без світла: %1$s</string>
     <string name="local_updated_short">Оновлено %1$s</string>
-    <string name="settings_server_updated">На сервері (GitHub): %1$s</string>
+    <string name="settings_server_updated">На сервері: %1$s</string>
     <string name="settings_app_updated">У застосунку: %1$s</string>
     <string name="operational_message_ok">Зрозуміло</string>
     <string name="offline_cache_notice">Офлайн-режим • показані збережені дані</string>
@@ -67,7 +67,7 @@
     <string name="settings_notif_locations_label">Локації зі сповіщеннями</string>
     <string name="settings_notif_locations_empty">Додайте локацію на головному екрані, щоб налаштувати сповіщення</string>
     <string name="settings_about_header">Про застосунок</string>
-    <string name="settings_about_source">Дані графіків ГПВ: hoe.com.ua (через GitHub JSON)</string>
+    <string name="settings_about_source">Дані графіків ГПВ: hoe.com.ua (Cloudflare API)</string>
     <string name="settings_notifications_header">Сповіщення</string>
     <string name="settings_notify_outage">Перед відключенням</string>
     <string name="settings_notify_power_on">Перед включенням</string>
@@ -115,6 +115,7 @@
     <string name="error_loading">Не вдалося завантажити дані</string>
     <string name="retry">Спробувати ще</string>
     <string name="loading">Завантаження графіка…</string>
+    <string name="revisions_loading">Завантаження попередніх версій…</string>
 
     <!-- App Updates (GitHub Releases) -->
     <string name="settings_check_updates">Перевірити оновлення</string>

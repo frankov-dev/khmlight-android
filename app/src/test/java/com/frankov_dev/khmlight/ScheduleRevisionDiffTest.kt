@@ -92,4 +92,25 @@ class ScheduleRevisionDiffTest {
         assertNotNull(diff)
         assertEquals("+2 год", diff!!.formatDeltaShort())
     }
+
+    @Test
+    fun returnsLightweightPlaceholderDiffBeforeFullRevisionsAreLazyLoaded() {
+        val q11 = QueueSchedule("1.1", listOf(OutageInterval.fromMinutes(0, 60)), 1.0)
+        val q21 = QueueSchedule("2.1", listOf(OutageInterval.fromMinutes(360, 480)), 2.0)
+        val day = DaySchedule(
+            date = "2026-11-28",
+            operationalMessage = "Оновлено графік",
+            queues = mapOf("1.1" to q11, "2.1" to q21),
+            previousSchedules = emptyList(),
+            revisionCount = 2,
+            changedQueues = setOf("1.1")
+        )
+
+        val diff11 = day.computeQueueDiff("1.1")
+        assertNotNull(diff11)
+        assertEquals("Оновлено", diff11!!.formatBadgeText())
+        assertEquals(0, diff11.previousVersions.size)
+
+        assertNull(day.computeQueueDiff("2.1"))
+    }
 }

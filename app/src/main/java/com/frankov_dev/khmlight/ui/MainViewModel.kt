@@ -61,6 +61,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var refreshJob: Job? = null
+    private val pendingRevisionCallbacks = mutableMapOf<String, MutableList<(Boolean) -> Unit>>()
 
     init {
         loadInitial()
@@ -79,25 +80,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         feed = cached,
                         lastAppSyncMs = syncedMs ?: it.lastAppSyncMs,
                         isLoading = false,
-                        isFromCache = true
+                        isFromCache = false
                     )
                 }
             }
-            refresh(showFullLoader = cached == null)
+            refresh(showFullLoader = cached == null, force = false)
         }
     }
 
-    fun refresh(showFullLoader: Boolean = false) {
+    fun refresh(showFullLoader: Boolean = false, force: Boolean = true) {
         if (refreshJob?.isActive == true) return
         refreshJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoading = showFullLoader && it.feed == null,
-                    isRefreshing = !showFullLoader,
+                    isRefreshing = !showFullLoader && force,
                     errorMessage = null
                 )
             }
-            val result = repository.fetchFeed()
+            val result = repository.fetchFeed(force = force)
             _uiState.update { current ->
                 val newFeed = result.feed ?: current.feed
                 current.copy(
@@ -207,6 +208,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setHistoryFilterLocation(locationId: String?) {
         prefs.setHistoryFilterLocationId(locationId)
         _uiState.update { it.copy(historyFilterLocationId = locationId) }
+    }
+
+    fun ensureDayRevisionsLoaded(dateKey: String, onComplete: ((Boolean) -> Unit)? = null) {
+        if (dateKey.isBlank()) {
+            onComplete?.invoke(false)
+            return
+        }
+        val currentDay = _uiState.value.feed?.schedules?.get(dateKey)
+        if (currentDay != null && (currentDay.revisionCount <= 1 || currentDay.revisionsLoaded || currentDay.previousSchedules.isNotEmpty())) {
+            onComplete?.invoke(currentDay.previousSchedules.isNotEmpty())
+            return
+        }
+
+        val existingWaiters = pendingRevisionCallbacks[dateKey]
+        if (existingWaiters != null) {
+            if (onComplete != null) existingWaiters.add(onComplete)
+            return
+        }
+        val waiters = mutableListOf<(Boolean) -> Unit>()
+        if (onComplete != null) waiters.add(onComplete)
+        pendingRevisionCallbacks[dateKey] = waiters
+
+        viewModelScope.launch {
+            var loaded = false
+            try {
+                val updatedFeed = repository.fetchDayWithRevisions(dateKey)
+                if (updatedFeed != null) {
+                    val updatedDay = updatedFeed.schedules[dateKey]
+                    loaded = updatedDay?.previousSchedules?.isNotEmpty() == true
+                    _uiState.update { state ->
+                        val baseFeed = state.feed
+                        if (baseFeed == null) {
+                            state.copy(feed = updatedFeed)
+                        } else if (updatedDay != null) {
+                            val mergedSchedules = LinkedHashMap(baseFeed.schedules)
+                            mergedSchedules[dateKey] = updatedDay
+                            state.copy(feed = baseFeed.copy(schedules = mergedSchedules))
+                        } else {
+                            state
+                        }
+                    }
+                }
+            } finally {
+                val callbacks = pendingRevisionCallbacks.remove(dateKey).orEmpty()
+                callbacks.forEach { it(loaded) }
+            }
+        }
     }
 
     fun isDynamicColorsEnabled(): Boolean = prefs.isDynamicColorsEnabled()

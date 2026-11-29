@@ -1,5 +1,6 @@
 package com.frankov_dev.khmlight.data
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
 
@@ -24,6 +25,20 @@ data class OutageInterval(
             val m = parts[1].toIntOrNull() ?: return 0
             return (h * 60 + m).coerceIn(0, 1440)
         }
+
+        fun formatMinutes(totalMinutes: Int): String {
+            val clamped = totalMinutes.coerceIn(0, 1440)
+            return String.format(Locale.US, "%02d:%02d", clamped / 60, clamped % 60)
+        }
+
+        fun fromMinutes(startMin: Int, endMin: Int): OutageInterval {
+            val s = startMin.coerceIn(0, 1440)
+            val e = endMin.coerceIn(s, 1440)
+            return OutageInterval(
+                start = formatMinutes(s),
+                end = formatMinutes(e)
+            )
+        }
     }
 }
 
@@ -32,6 +47,8 @@ data class QueueSchedule(
     val intervals: List<OutageInterval>,
     val totalHoursOff: Double
 ) {
+    val offMinutes: Int get() = round(totalHoursOff * 60.0).toInt().coerceIn(0, 1440)
+
     fun intervalsSignature(): String = intervals
         .sortedBy { it.startMinutes }
         .joinToString(",") { "${it.start}-${it.end}" }
@@ -39,12 +56,15 @@ data class QueueSchedule(
 
 data class ScheduleRevision(
     val operationalMessage: String?,
-    val queues: Map<String, QueueSchedule>
+    val queues: Map<String, QueueSchedule>,
+    val revNo: Int = 0,
+    val recordedAt: String? = null
 )
 
 data class QueueRevisionEntry(
     val operationalMessage: String?,
-    val schedule: QueueSchedule
+    val schedule: QueueSchedule,
+    val recordedAt: String? = null
 )
 
 data class QueueRevisionDiff(
@@ -76,15 +96,31 @@ data class DaySchedule(
     val date: String,
     val operationalMessage: String?,
     val queues: Map<String, QueueSchedule>,
-    val previousSchedules: List<ScheduleRevision> = emptyList()
+    val previousSchedules: List<ScheduleRevision> = emptyList(),
+    val revisionCount: Int = 0,
+    val changedQueues: Set<String> = emptySet(),
+    val status: String = "ACTIVE",
+    val revisionsLoaded: Boolean = false
 ) {
     /**
-     * Computes a revision diff for [queueId] ONLY if at least one previous revision for this day
-     * had different intervals for this queue compared to the current active schedule.
+     * Computes a revision diff for [queueId] when previous revisions had different intervals
+     * for this queue, or returns a lightweight placeholder diff when [revisionCount] > 1 and
+     * [changedQueues] marks [queueId] before full day revisions are lazy-loaded.
      */
     fun computeQueueDiff(queueId: String): QueueRevisionDiff? {
         val current = queues[queueId] ?: return null
-        if (previousSchedules.isEmpty()) return null
+        if (previousSchedules.isEmpty()) {
+            if (revisionCount > 1 && changedQueues.contains(queueId)) {
+                return QueueRevisionDiff(
+                    queueId = queueId,
+                    currentMessage = operationalMessage,
+                    current = current,
+                    previousVersions = emptyList(),
+                    deltaHours = 0.0
+                )
+            }
+            return null
+        }
 
         val currentSig = current.intervalsSignature()
         val seenSigs = mutableSetOf(currentSig)
@@ -97,7 +133,8 @@ data class DaySchedule(
                 distinctPrev.add(
                     QueueRevisionEntry(
                         operationalMessage = rev.operationalMessage,
-                        schedule = prevQ
+                        schedule = prevQ,
+                        recordedAt = rev.recordedAt
                     )
                 )
             }
@@ -120,21 +157,11 @@ data class OutagesFeed(
     val lastUpdated: String,
     val availableDates: List<String>,
     val schedules: Map<String, DaySchedule>,
-    val scheduleHash: String? = null
+    val scheduleHash: String? = null,
+    val dataHash: String? = null
 ) {
     val latestDate: String? get() = availableDates.firstOrNull()
 }
-
-data class FeedStatus(
-    val source: String,
-    val lastUpdated: String,
-    val scheduleHash: String,
-    val latestDate: String?,
-    val todayDate: String?,
-    val tomorrowDate: String?,
-    val hasTomorrow: Boolean,
-    val availableDates: List<String>
-)
 
 data class LivePowerStatus(
     val isPowerOff: Boolean,

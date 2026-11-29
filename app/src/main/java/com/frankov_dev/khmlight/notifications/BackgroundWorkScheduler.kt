@@ -24,7 +24,7 @@ object BackgroundWorkScheduler {
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
-        // Fast 15m polling backed by lightweight ~250B status.json + schedule_hash
+        // 15m background sync via lightweight /api/current (~1.8 KB, or 0 B on 304 Not Modified)
         val syncRequest = PeriodicWorkRequestBuilder<SyncScheduleWorker>(15, TimeUnit.MINUTES)
             .setConstraints(syncConstraints)
             .build()

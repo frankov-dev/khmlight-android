@@ -44,6 +44,7 @@ class QueueCardAdapter(
     ) {
         val sorted = queues.sortedBy { it.queueId }
         val signature = "$isToday|${daySchedule?.date}|${daySchedule?.previousSchedules?.size}|" +
+            "${daySchedule?.revisionCount}|${daySchedule?.changedQueues?.sorted()?.joinToString(",")}|" +
             sorted.joinToString("|") { q ->
                 "${q.queueId}:${q.intervals.joinToString(",") { "${it.start}-${it.end}" }}"
             }

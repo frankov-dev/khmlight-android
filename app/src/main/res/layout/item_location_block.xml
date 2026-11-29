@@ -215,7 +215,7 @@
                         android:textColor="?attr/colorPrimary"
                         android:textStyle="bold" />
 
-                    <!-- Clickable Revision Diff Pill (visible ONLY when this queue changed vs previous_schedules) -->
+                    <!-- Clickable Revision Diff Pill (visible ONLY when this queue changed across revisions) -->
                     <com.google.android.material.card.MaterialCardView
                         android:id="@+id/cardRevisionDiffBanner"
                         style="?attr/materialCardViewFilledStyle"

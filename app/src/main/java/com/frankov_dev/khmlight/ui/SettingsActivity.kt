@@ -21,6 +21,7 @@ import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import com.frankov_dev.khmlight.R
 import com.frankov_dev.khmlight.data.AppUpdateChecker
+import com.frankov_dev.khmlight.data.OutageRepository
 import com.frankov_dev.khmlight.data.PrefsManager
 import com.frankov_dev.khmlight.data.SavedLocation
 import com.frankov_dev.khmlight.data.SavedLocationCodec
@@ -68,6 +69,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         updateNotificationPermissionBanner()
         renderLocationLists()
+        refreshAboutTimestamps()
     }
 
     private fun setupWindowInsets() {
@@ -402,15 +404,28 @@ class SettingsActivity : AppCompatActivity() {
         val versionName = AppUpdateChecker.getCurrentVersionName(this)
         binding.tvAboutAppName.text = "${getString(R.string.app_name)} $versionName"
 
-        val serverFormatted = TimeUtils.formatLastUpdated(prefs.getLastServerUpdatedIso().orEmpty())
-        val appFormatted = TimeUtils.formatEpochMs(prefs.getLastAppSyncMs())
-        binding.tvServerUpdated.text = getString(R.string.settings_server_updated, serverFormatted)
-        binding.tvAppUpdated.text = getString(R.string.settings_app_updated, appFormatted)
+        refreshAboutTimestamps()
+        lifecycleScope.launch {
+            val liveCheckedIso = OutageRepository(this@SettingsActivity).fetchServerLastCheckedIso()
+            if (!liveCheckedIso.isNullOrBlank()) {
+                binding.tvServerUpdated.text = getString(
+                    R.string.settings_server_updated,
+                    TimeUtils.formatLastUpdated(liveCheckedIso)
+                )
+            }
+        }
 
         M3Motion.attachPressSpring(binding.btnCheckUpdates)
         binding.btnCheckUpdates.setOnClickListener {
             checkForAppUpdates()
         }
+    }
+
+    private fun refreshAboutTimestamps() {
+        val serverFormatted = TimeUtils.formatLastUpdated(prefs.getLastServerUpdatedIso().orEmpty())
+        val appFormatted = TimeUtils.formatEpochMs(prefs.getLastAppSyncMs())
+        binding.tvServerUpdated.text = getString(R.string.settings_server_updated, serverFormatted)
+        binding.tvAppUpdated.text = getString(R.string.settings_app_updated, appFormatted)
     }
 
     private fun checkForAppUpdates() {

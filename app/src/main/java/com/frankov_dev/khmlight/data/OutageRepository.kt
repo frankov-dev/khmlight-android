@@ -1,12 +1,16 @@
 package com.frankov_dev.khmlight.data
 
 import android.content.Context
+import com.frankov_dev.khmlight.util.TimeUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.OffsetDateTime
 
 data class FetchResult(
     val feed: OutagesFeed?,
@@ -18,26 +22,29 @@ data class FetchResult(
 class OutageRepository(context: Context) {
 
     private val appContext = context.applicationContext
-    private val cacheFile = File(appContext.filesDir, "outages_cache.json")
-    private val tempCacheFile = File(appContext.filesDir, "outages_cache.json.tmp")
+    private val cacheFile = File(appContext.filesDir, "outages_cache_v2.json")
+    private val tempCacheFile = File(appContext.filesDir, "outages_cache_v2.json.tmp")
+    private val legacyCacheFile = File(appContext.filesDir, "outages_cache.json")
     private val prefs = PrefsManager(appContext)
     private val userAgent: String by lazy {
         val ver = runCatching {
             appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
-        }.getOrNull() ?: "1.1.2"
+        }.getOrNull() ?: "2.0.0"
         "KHMlight-Android/$ver"
     }
 
     companion object {
-        private const val BASE_DOCS_URL =
-            "https://raw.githubusercontent.com/frankov-dev/khm_outage_parser/master/docs"
-        const val STATUS_URL = "$BASE_DOCS_URL/status.json"
-        const val OUTAGES_URL = "$BASE_DOCS_URL/outages.json"
-        const val TODAY_URL = "$BASE_DOCS_URL/today.json"
-        const val TOMORROW_URL = "$BASE_DOCS_URL/tomorrow.json"
-        const val LATEST_URL = "$BASE_DOCS_URL/latest.json"
-        private const val TIMEOUT_MS = 15_000
+        const val BASE_API_URL = "https://khmlight-outage-parser.dmytro-frankov.workers.dev"
+        const val CURRENT_URL = "$BASE_API_URL/api/current"
+        const val SCHEDULES_URL = "$BASE_API_URL/api/schedules"
+        const val HEALTH_URL = "$BASE_API_URL/health"
+        private const val MAX_HISTORY_DAYS = 14
+        private const val TIMEOUT_MS = 10_000
+        private const val MIN_AUTO_SYNC_INTERVAL_MS = 60_000L
         private val cacheLock = Any()
+        private val syncMutex = Mutex()
+
+        fun dayDetailUrl(date: String): String = "$BASE_API_URL/api/schedules/$date"
     }
 
     suspend fun loadCachedFeed(): Pair<OutagesFeed?, Long?> = withContext(Dispatchers.IO) {
@@ -49,178 +56,376 @@ class OutageRepository(context: Context) {
     }
 
     /**
-     * Two-step smart sync:
-     * 1) Polls lightweight `status.json` (~250B) with ETag + `schedule_hash`.
-     *    If unchanged and local cache already matches current dates, skips downloading `outages.json`.
-     * 2) Otherwise downloads full `outages.json` (with ETag), with fallback to `today.json` + `tomorrow.json` -> `latest.json` -> cache.
+     * Full UI sync:
+     * - Skips network when [force] is false and a successful sync occurred within the last 60s
+     *   (matching Cloudflare Worker `Cache-Control: max-age=60`).
+     * - Polls `GET /api/schedules` (14-day active schedules, ETag = `dataHash`), cross-seeding
+     *   `apiCurrentEtag` (`stateHash`) so the next background worker poll gets `304 Not Modified`.
+     * - Automatically fetches `GET /api/schedules/:date` ONLY for active days when `revisionCount > 1`
+     *   and revisions for that `revisionCount` have not been loaded yet.
+     * - Falls back to `GET /api/current` merged with local cache, then to offline cache.
      */
-    suspend fun fetchFeed(): FetchResult = withContext(Dispatchers.IO) {
-        var lastError: String? = null
-        val cached = readCache()
-        val savedHash = prefs.getLastScheduleHash() ?: cached?.scheduleHash
-        var status: FeedStatus? = null
-        var pendingStatusEtag: String? = null
+    suspend fun fetchFeed(force: Boolean = true): FetchResult = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            var lastError: String? = null
+            val cached = readCache()
 
-        // Step 1: Fast poll via status.json (~250B)
-        if (cached != null) {
+            if (!force && cached != null && !prefs.getApiSchedulesEtag().isNullOrBlank()) {
+                val lastSyncMs = prefs.getLastAppSyncMs()
+                val nowMs = System.currentTimeMillis()
+                if (lastSyncMs != null && nowMs - lastSyncMs in 0 until MIN_AUTO_SYNC_INTERVAL_MS) {
+                    val enriched = enrichActiveDayRevisions(cached, persistIfChanged = true)
+                    return@withLock FetchResult(
+                        feed = enriched,
+                        isFromCache = false,
+                        syncedAtMs = lastSyncMs
+                    )
+                }
+            }
+
+            val savedSchedulesEtag = if (cached != null) prefs.getApiSchedulesEtag() else null
+
+            // Step 1: Primary 14-day schedule list (/api/schedules)
             try {
-                when (val statusRes = downloadWithEtag(STATUS_URL, prefs.getLastStatusEtag())) {
+                when (val response = downloadWithEtag(SCHEDULES_URL, savedSchedulesEtag)) {
                     is HttpResult.NotModified -> {
-                        val nowMs = System.currentTimeMillis()
-                        prefs.setLastAppSyncMs(nowMs)
-                        return@withContext FetchResult(
-                            feed = cached,
-                            isFromCache = false,
-                            syncedAtMs = nowMs
-                        )
+                        if (cached != null) {
+                            val nowMs = System.currentTimeMillis()
+                            val enriched = enrichActiveDayRevisions(cached, persistIfChanged = true)
+                            prefs.setLastAppSyncMs(nowMs)
+                            return@withLock FetchResult(
+                                feed = enriched,
+                                isFromCache = false,
+                                syncedAtMs = nowMs
+                            )
+                        }
                     }
                     is HttpResult.Body -> {
-                        val parsedStatus = OutageJsonParser.parseStatusJson(statusRes.text)
-                        status = parsedStatus
-                        pendingStatusEtag = statusRes.etag
-                        if (parsedStatus.lastUpdated.isNotBlank()) {
-                            prefs.setLastServerUpdatedIso(parsedStatus.lastUpdated)
-                        }
-
-                        val hashMatches = parsedStatus.scheduleHash.isNotBlank() &&
-                            parsedStatus.scheduleHash == savedHash
-                        val hasTodayInCache = parsedStatus.todayDate == null ||
-                            cached.schedules.containsKey(parsedStatus.todayDate)
-                        val hasTomorrowInCache = !parsedStatus.hasTomorrow ||
-                            parsedStatus.tomorrowDate == null ||
-                            cached.schedules.containsKey(parsedStatus.tomorrowDate)
-
-                        if (hashMatches && hasTodayInCache && hasTomorrowInCache) {
+                        val parsed = OutageJsonParser.parseSchedulesListResponse(response.text)
+                        if (parsed.availableDates.isNotEmpty() || parsed.schedules.isNotEmpty()) {
+                            val merged = mergePreservingCachedRevisions(parsed, cached)
+                            val enriched = enrichActiveDayRevisions(merged, persistIfChanged = false)
                             val nowMs = System.currentTimeMillis()
-                            prefs.setLastStatusEtag(statusRes.etag)
+                            writeCache(OutageJsonParser.encodeCacheJson(enriched))
+                            prefs.setApiSchedulesEtag(
+                                response.etag ?: enriched.dataHash?.let { "\"$it\"" }
+                            )
+                            val dataChanged = !enriched.dataHash.isNullOrBlank() &&
+                                enriched.dataHash != cached?.dataHash
+                            if (!enriched.scheduleHash.isNullOrBlank() &&
+                                (prefs.getApiCurrentEtag().isNullOrBlank() || dataChanged)
+                            ) {
+                                prefs.setApiCurrentEtag("\"${enriched.scheduleHash}\"")
+                            }
+                            prefs.setLastScheduleHash(enriched.scheduleHash)
+                            prefs.setLastDataHash(enriched.dataHash)
+                            saveNewerServerTimestamp(enriched.lastUpdated)
                             prefs.setLastAppSyncMs(nowMs)
-                            return@withContext FetchResult(
-                                feed = cached,
+                            return@withLock FetchResult(
+                                feed = enriched,
                                 isFromCache = false,
                                 syncedAtMs = nowMs
                             )
                         }
                     }
                 }
-            } catch (_: Exception) {
-                // Non-fatal: continue directly to outages.json
+            } catch (e: Exception) {
+                lastError = e.localizedMessage ?: e.javaClass.simpleName
             }
-        }
 
-        // Step 2: Download full outages.json (14 days + previous_schedules + schedule_hash)
-        val savedOutagesEtag = if (cached != null) prefs.getLastEtag() else null
-        try {
-            when (val response = downloadWithEtag(OUTAGES_URL, savedOutagesEtag)) {
-                is HttpResult.NotModified -> {
-                    val nowMs = System.currentTimeMillis()
-                    prefs.setLastAppSyncMs(nowMs)
-                    if (cached != null) {
-                        if (!pendingStatusEtag.isNullOrBlank()) {
-                            prefs.setLastStatusEtag(pendingStatusEtag)
-                        }
-                        return@withContext FetchResult(
-                            feed = cached,
-                            isFromCache = false,
-                            syncedAtMs = nowMs
-                        )
-                    }
-                }
-                is HttpResult.Body -> {
-                    val parsed = OutageJsonParser.parseOutagesJson(response.text)
-                    if (parsed.availableDates.isNotEmpty()) {
+            // Step 2: Lightweight fallback to /api/current merged with cached history
+            try {
+                val currentRes = downloadWithEtag(CURRENT_URL, etag = null)
+                if (currentRes is HttpResult.Body) {
+                    val current = OutageJsonParser.parseCurrentResponse(currentRes.text)
+                    val merged = mergeCurrentIntoCache(current, cached)
+                    if (merged.schedules.isNotEmpty()) {
+                        val enriched = enrichActiveDayRevisions(merged, persistIfChanged = false)
                         val nowMs = System.currentTimeMillis()
-                        writeCache(response.text)
-                        prefs.setLastEtag(response.etag)
-                        if (!pendingStatusEtag.isNullOrBlank()) {
-                            prefs.setLastStatusEtag(pendingStatusEtag)
-                        }
-                        prefs.setLastScheduleHash(parsed.scheduleHash ?: status?.scheduleHash)
-                        prefs.setLastServerUpdatedIso(parsed.lastUpdated)
+                        writeCache(OutageJsonParser.encodeCacheJson(enriched))
+                        prefs.setApiSchedulesEtag(null)
+                        prefs.setApiCurrentEtag(
+                            currentRes.etag ?: current.stateHash?.let { "\"$it\"" }
+                        )
+                        prefs.setLastScheduleHash(enriched.scheduleHash)
+                        prefs.setLastDataHash(enriched.dataHash)
+                        saveNewerServerTimestamp(enriched.lastUpdated)
                         prefs.setLastAppSyncMs(nowMs)
-                        return@withContext FetchResult(
-                            feed = parsed,
+                        return@withLock FetchResult(
+                            feed = enriched,
                             isFromCache = false,
                             syncedAtMs = nowMs
                         )
                     }
                 }
+            } catch (e: Exception) {
+                lastError = e.localizedMessage ?: e.javaClass.simpleName
             }
-        } catch (e: Exception) {
-            lastError = e.localizedMessage ?: e.javaClass.simpleName
+
+            return@withLock offlineFallback(cached, lastError)
+        }
+    }
+
+    /**
+     * Lightweight background sync for `SyncScheduleWorker` (~1.5–2 KB or 0 B on 304):
+     * Polls `GET /api/current` with `ETag` (`stateHash`), merges into local cache,
+     * and fetches `GET /api/schedules/:date` ONLY if today/tomorrow has an unloaded `revisionCount > 1`.
+     */
+    suspend fun fetchCurrentFeed(): FetchResult = withContext(Dispatchers.IO) {
+        val initialCached = readCache()
+        if (initialCached == null) {
+            return@withContext fetchFeed(force = true)
         }
 
-        // Step 3: Fallback to today.json (+ tomorrow.json when available) merged with cached history
-        try {
-            val todayRes = downloadWithEtag(TODAY_URL, etag = null)
-            if (todayRes is HttpResult.Body) {
-                val (todayDay, hash) = OutageJsonParser.parseSingleDayJson(todayRes.text)
-                if (todayDay != null) {
-                    val merged = linkedMapOf<String, DaySchedule>()
-                    cached?.schedules?.forEach { (k, v) -> merged[k] = v }
-                    merged[todayDay.date] = todayDay
+        syncMutex.withLock {
+            val cached = readCache() ?: return@withLock offlineFallback(null, null)
+            var lastError: String? = null
 
-                    if (status == null || status.hasTomorrow) {
-                        runCatching {
-                            val tomRes = downloadWithEtag(TOMORROW_URL, etag = null)
-                            if (tomRes is HttpResult.Body) {
-                                val (tomDay, _) = OutageJsonParser.parseSingleDayJson(tomRes.text)
-                                if (tomDay != null) merged[tomDay.date] = tomDay
+            try {
+                when (val res = downloadWithEtag(CURRENT_URL, prefs.getApiCurrentEtag())) {
+                    is HttpResult.NotModified -> {
+                        val nowMs = System.currentTimeMillis()
+                        val enriched = enrichActiveDayRevisions(cached, persistIfChanged = true)
+                        prefs.setLastAppSyncMs(nowMs)
+                        return@withLock FetchResult(
+                            feed = enriched,
+                            isFromCache = false,
+                            syncedAtMs = nowMs
+                        )
+                    }
+                    is HttpResult.Body -> {
+                        val current = OutageJsonParser.parseCurrentResponse(res.text)
+                        val merged = mergeCurrentIntoCache(current, cached)
+                        if (merged.schedules.isNotEmpty()) {
+                            val enriched = enrichActiveDayRevisions(merged, persistIfChanged = false)
+                            val nowMs = System.currentTimeMillis()
+                            val hasFullHistory = !prefs.getApiSchedulesEtag().isNullOrBlank() &&
+                                current.availableDates.isNotEmpty() &&
+                                current.availableDates.all { enriched.schedules.containsKey(it) }
+                            if (hasFullHistory && !current.dataHash.isNullOrBlank()) {
+                                prefs.setApiSchedulesEtag("\"${current.dataHash}\"")
+                            } else if (!current.dataHash.isNullOrBlank() && current.dataHash != cached.dataHash) {
+                                prefs.setApiSchedulesEtag(null)
                             }
+                            writeCache(OutageJsonParser.encodeCacheJson(enriched))
+                            prefs.setApiCurrentEtag(
+                                res.etag ?: current.stateHash?.let { "\"$it\"" }
+                            )
+                            prefs.setLastScheduleHash(enriched.scheduleHash)
+                            prefs.setLastDataHash(enriched.dataHash)
+                            saveNewerServerTimestamp(enriched.lastUpdated)
+                            prefs.setLastAppSyncMs(nowMs)
+                            return@withLock FetchResult(
+                                feed = enriched,
+                                isFromCache = false,
+                                syncedAtMs = nowMs
+                            )
                         }
                     }
-
-                    val sortedDates = merged.keys.sortedDescending()
-                    val nowMs = System.currentTimeMillis()
-                    val feed = OutagesFeed(
-                        source = cached?.source.orEmpty(),
-                        lastUpdated = status?.lastUpdated ?: cached?.lastUpdated.orEmpty(),
-                        availableDates = sortedDates,
-                        schedules = merged,
-                        scheduleHash = hash ?: status?.scheduleHash
-                    )
-                    // Persist merged feed to cache so widgets & background readers see it immediately,
-                    // but clear status/outages ETags so next poll still upgrades to full 14-day outages.json
-                    writeCache(OutageJsonParser.encodeOutagesJson(feed))
-                    prefs.setLastEtag(null)
-                    prefs.setLastStatusEtag(null)
-                    prefs.setLastScheduleHash(feed.scheduleHash)
-                    prefs.setLastAppSyncMs(nowMs)
-                    return@withContext FetchResult(
-                        feed = feed,
-                        isFromCache = false,
-                        syncedAtMs = nowMs
-                    )
                 }
+            } catch (e: Exception) {
+                lastError = e.localizedMessage ?: e.javaClass.simpleName
             }
-        } catch (e: Exception) {
-            lastError = e.localizedMessage ?: e.javaClass.simpleName
-        }
 
-        // Step 4: Fallback to legacy latest.json
+            return@withLock offlineFallback(cached, lastError)
+        }
+    }
+
+    /**
+     * Lazy-loads full revision history (`GET /api/schedules/:date`) for a specific date
+     * (e.g. a past day in History), persists it into the local cache, and returns the updated feed.
+     */
+    suspend fun fetchDayWithRevisions(date: String): OutagesFeed? = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val cached = readCache()
+            val existingDay = cached?.schedules?.get(date)
+            if (existingDay != null && (existingDay.revisionsLoaded || existingDay.previousSchedules.isNotEmpty())) {
+                return@withLock cached
+            }
+
+            val detailedDay = fetchDayDetailInternal(date) ?: return@withLock null
+            val currentCached = readCache() ?: OutagesFeed(
+                source = "",
+                lastUpdated = "",
+                availableDates = listOf(detailedDay.date),
+                schedules = mapOf(detailedDay.date to detailedDay)
+            )
+
+            val updatedSchedules = LinkedHashMap(currentCached.schedules)
+            updatedSchedules[detailedDay.date] = detailedDay
+            val updatedDates = if (currentCached.availableDates.contains(detailedDay.date)) {
+                currentCached.availableDates
+            } else {
+                (currentCached.availableDates + detailedDay.date).sortedDescending()
+            }
+
+            val updatedFeed = currentCached.copy(
+                availableDates = updatedDates,
+                schedules = updatedSchedules
+            )
+            writeCache(OutageJsonParser.encodeCacheJson(updatedFeed))
+            updatedFeed
+        }
+    }
+
+    /**
+     * Fetches the live Cron check timestamp (`lastCheckedAt`) from `GET /health` (~177 B).
+     * Called on-demand only when the user opens Settings so background polling stays minimal.
+     */
+    suspend fun fetchServerLastCheckedIso(): String? = withContext(Dispatchers.IO) {
         try {
-            val response = downloadWithEtag(LATEST_URL, etag = null)
-            if (response is HttpResult.Body) {
-                val parsed = OutageJsonParser.parseOutagesJson(response.text)
-                if (parsed.availableDates.isNotEmpty()) {
-                    val nowMs = System.currentTimeMillis()
-                    writeCache(response.text)
-                    prefs.setLastEtag(null)
-                    prefs.setLastStatusEtag(null)
-                    prefs.setLastScheduleHash(parsed.scheduleHash)
-                    prefs.setLastServerUpdatedIso(parsed.lastUpdated)
-                    prefs.setLastAppSyncMs(nowMs)
-                    return@withContext FetchResult(
-                        feed = parsed,
-                        isFromCache = false,
-                        syncedAtMs = nowMs
-                    )
+            val res = downloadWithEtag(HEALTH_URL, etag = null)
+            if (res is HttpResult.Body) {
+                val iso = OutageJsonParser.parseHealthLastChecked(res.text)
+                if (!iso.isNullOrBlank()) {
+                    saveNewerServerTimestamp(iso)
+                    return@withContext iso
                 }
             }
-        } catch (e: Exception) {
-            lastError = e.localizedMessage ?: e.javaClass.simpleName
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveNewerServerTimestamp(candidateIso: String?) {
+        if (candidateIso.isNullOrBlank()) return
+        val existing = prefs.getLastServerUpdatedIso()
+        if (existing.isNullOrBlank()) {
+            prefs.setLastServerUpdatedIso(candidateIso)
+            return
+        }
+        val candidateInstant = runCatching { OffsetDateTime.parse(candidateIso).toInstant() }.getOrNull()
+        val existingInstant = runCatching { OffsetDateTime.parse(existing).toInstant() }.getOrNull()
+        if (candidateInstant == null || existingInstant == null || !candidateInstant.isBefore(existingInstant)) {
+            prefs.setLastServerUpdatedIso(candidateIso)
+        }
+    }
+
+    private fun mergePreservingCachedRevisions(
+        fresh: OutagesFeed,
+        cached: OutagesFeed?
+    ): OutagesFeed {
+        if (cached == null) return fresh
+        val mergedSchedules = linkedMapOf<String, DaySchedule>()
+        for ((date, newDay) in fresh.schedules) {
+            val oldDay = cached.schedules[date]
+            mergedSchedules[date] = mergeDayPreservingRevisions(newDay, oldDay)
+        }
+        return fresh.copy(schedules = mergedSchedules)
+    }
+
+    private fun mergeCurrentIntoCache(
+        current: ParsedCurrentPayload,
+        cached: OutagesFeed?
+    ): OutagesFeed {
+        val merged = linkedMapOf<String, DaySchedule>()
+        cached?.schedules?.forEach { (k, v) -> merged[k] = v }
+
+        if (current.todayDay != null) {
+            val date = current.todayDay.date
+            merged[date] = mergeDayPreservingRevisions(current.todayDay, cached?.schedules?.get(date))
+        } else if (current.todayStatus == OutageJsonParser.STATUS_UNAVAILABLE && current.todayDate != null) {
+            merged.remove(current.todayDate)
         }
 
-        if (cached != null) {
+        if (current.tomorrowDay != null) {
+            val date = current.tomorrowDay.date
+            merged[date] = mergeDayPreservingRevisions(current.tomorrowDay, cached?.schedules?.get(date))
+        } else if (current.tomorrowStatus == OutageJsonParser.STATUS_UNAVAILABLE && current.tomorrowDate != null) {
+            merged.remove(current.tomorrowDate)
+        }
+
+        val sortedDates = if (current.availableDates.isNotEmpty()) {
+            (current.availableDates + merged.keys).distinct()
+                .filter { merged.containsKey(it) }
+                .sortedDescending()
+                .take(MAX_HISTORY_DAYS)
+        } else {
+            merged.keys.sortedDescending().take(MAX_HISTORY_DAYS)
+        }
+
+        val trimmedSchedules = linkedMapOf<String, DaySchedule>()
+        for (d in sortedDates) {
+            merged[d]?.let { trimmedSchedules[d] = it }
+        }
+
+        return OutagesFeed(
+            source = current.source.ifBlank { cached?.source.orEmpty() },
+            lastUpdated = current.updatedAt.ifBlank { cached?.lastUpdated.orEmpty() },
+            availableDates = sortedDates,
+            schedules = trimmedSchedules,
+            scheduleHash = current.stateHash ?: cached?.scheduleHash,
+            dataHash = current.dataHash ?: cached?.dataHash
+        )
+    }
+
+    private fun mergeDayPreservingRevisions(
+        newDay: DaySchedule,
+        oldDay: DaySchedule?
+    ): DaySchedule {
+        if (oldDay == null || (!oldDay.revisionsLoaded && oldDay.previousSchedules.isEmpty())) {
+            return newDay
+        }
+        if (oldDay.revisionCount == newDay.revisionCount && oldDay.queues == newDay.queues) {
+            return newDay.copy(
+                previousSchedules = oldDay.previousSchedules,
+                changedQueues = oldDay.changedQueues.ifEmpty { newDay.changedQueues },
+                revisionsLoaded = true
+            )
+        }
+        return newDay
+    }
+
+    /**
+     * Automatically loads `GET /api/schedules/:date` for active days (today, tomorrow, latestDate)
+     * ONLY when `revisionCount > 1` and revisions for that day have not been loaded yet.
+     */
+    private fun enrichActiveDayRevisions(
+        feed: OutagesFeed,
+        persistIfChanged: Boolean
+    ): OutagesFeed {
+        val activeDates = listOfNotNull(
+            TimeUtils.todayDateString(),
+            TimeUtils.tomorrowDateString(),
+            feed.latestDate
+        ).distinct()
+
+        var updatedMap: LinkedHashMap<String, DaySchedule>? = null
+        for (date in activeDates) {
+            val day = feed.schedules[date] ?: continue
+            if (day.revisionCount > 1 && !day.revisionsLoaded && day.previousSchedules.isEmpty()) {
+                val detailed = fetchDayDetailInternal(date) ?: continue
+                if (updatedMap == null) {
+                    updatedMap = LinkedHashMap(feed.schedules)
+                }
+                updatedMap[date] = detailed
+            }
+        }
+
+        if (updatedMap == null) return feed
+        val enriched = feed.copy(schedules = updatedMap)
+        if (persistIfChanged) {
+            writeCache(OutageJsonParser.encodeCacheJson(enriched))
+        }
+        return enriched
+    }
+
+    private fun fetchDayDetailInternal(date: String): DaySchedule? {
+        return try {
+            val res = downloadWithEtag(dayDetailUrl(date), etag = null)
+            if (res is HttpResult.Body) {
+                OutageJsonParser.parseDayDetailResponse(res.text)
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun offlineFallback(cached: OutagesFeed?, lastError: String?): FetchResult {
+        return if (cached != null) {
             FetchResult(
                 feed = cached,
                 isFromCache = true,
@@ -249,7 +454,6 @@ class OutageRepository(context: Context) {
             connectTimeout = TIMEOUT_MS
             readTimeout = TIMEOUT_MS
             useCaches = false
-            setRequestProperty("Cache-Control", "no-cache")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", userAgent)
             if (!etag.isNullOrBlank()) {
@@ -273,10 +477,14 @@ class OutageRepository(context: Context) {
     }
 
     private fun readCache(): OutagesFeed? = synchronized(cacheLock) {
+        if (legacyCacheFile.exists()) {
+            runCatching { legacyCacheFile.delete() }
+            prefs.cleanupLegacySyncPrefs()
+        }
         if (!cacheFile.exists()) return null
         return try {
             val raw = cacheFile.readText(Charsets.UTF_8)
-            OutageJsonParser.parseOutagesJson(raw)
+            OutageJsonParser.parseCacheJson(raw)
         } catch (_: Exception) {
             null
         }
