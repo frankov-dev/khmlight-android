@@ -38,7 +38,7 @@ object AppUpdateChecker {
     fun getCurrentVersionName(context: Context): String {
         return runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.0.0"
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.0.1"
     }
 
     /**

@@ -5,9 +5,8 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.os.Build
-import android.os.Bundle
+import android.util.SizeF
 import android.widget.RemoteViews
 import com.frankov_dev.khmlight.MainActivity
 import com.frankov_dev.khmlight.R
@@ -119,8 +118,6 @@ object WidgetUpdater {
         feed: OutagesFeed?,
         lastAppSyncMs: Long?
     ): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_canvas_host)
-
         val config = WidgetPrefs(context).getConfig(
             widgetId = widgetId,
             isDynamicAvailable = WidgetPaletteResolver.isDynamicColorAvailable()
@@ -143,7 +140,6 @@ object WidgetUpdater {
             openIntent,
             pendingIntentFlags()
         )
-        views.setOnClickPendingIntent(R.id.widgetRoot, openPending)
 
         val data = WidgetDataResolver.resolve(
             feed = feed,
@@ -151,66 +147,82 @@ object WidgetUpdater {
             lastAppSyncMs = lastAppSyncMs,
             location = matchedLocation
         )
+        val contentDesc =
+            "${data.queueBadge} • ${data.statusTitle} • ${data.badgeTimerText} ${data.badgeSubtitle}"
+
+        fun buildSingleSizeViews(widthDp: Int, heightDp: Int, maxDensity: Float): RemoteViews {
+            val views = RemoteViews(context.packageName, R.layout.widget_canvas_host)
+            views.setOnClickPendingIntent(R.id.widgetRoot, openPending)
+            val bitmap = KhmWidgetCanvasRenderer.render(
+                context = context,
+                kind = kind,
+                data = data,
+                config = config,
+                widthDp = widthDp,
+                heightDp = heightDp,
+                maxDensity = maxDensity
+            )
+            views.setImageViewBitmap(R.id.ivWidgetCanvas, bitmap)
+            views.setContentDescription(R.id.ivWidgetCanvas, contentDesc)
+            return views
+        }
 
         val options = manager.getAppWidgetOptions(widgetId)
-        val (targetW, targetH) = resolveTargetSizeDp(context, kind, options)
 
-        val bitmap = KhmWidgetCanvasRenderer.render(
-            context = context,
-            kind = kind,
-            data = data,
-            config = config,
-            widthDp = targetW,
-            heightDp = targetH
-        )
-        views.setImageViewBitmap(R.id.ivWidgetCanvas, bitmap)
-        views.setContentDescription(
-            R.id.ivWidgetCanvas,
-            "${data.queueBadge} • ${data.statusTitle} • ${data.badgeTimerText} ${data.badgeSubtitle}"
-        )
-
-        return views
-    }
-
-    private fun resolveTargetSizeDp(
-        context: Context,
-        kind: WidgetKind,
-        options: Bundle
-    ): Pair<Int, Int> {
-        val isLandscape =
-            context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-
+        // Android 12+: Provide exact RemoteViews per reported launcher SizeF (portrait + landscape + foldable),
+        // so exiting a landscape app back to portrait home screen never stretches or squishes the widget.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             @Suppress("DEPRECATION")
-            val sizes = options.getParcelableArrayList<android.util.SizeF>(
+            val sizes = options.getParcelableArrayList<SizeF>(
                 AppWidgetManager.OPTION_APPWIDGET_SIZES
             )?.filter { it.width > 0f && it.height > 0f }
+
             if (!sizes.isNullOrEmpty()) {
-                val chosen = if (sizes.size >= 2) {
-                    if (isLandscape) sizes.maxByOrNull { it.width } else sizes.minByOrNull { it.width }
-                } else {
-                    sizes.first()
+                val distinctSizes = sizes
+                    .distinctBy { "${it.width.toInt()}x${it.height.toInt()}" }
+                    .take(4)
+                if (distinctSizes.size == 1) {
+                    val s = distinctSizes.first()
+                    return buildSingleSizeViews(s.width.toInt(), s.height.toInt(), maxDensity = 2.5f)
                 }
-                if (chosen != null) {
-                    return chosen.width.toInt() to chosen.height.toInt()
+                val perSizeDensity = if (kind == WidgetKind.W4X2) 1.85f else 2.0f
+                val sizeMap = linkedMapOf<SizeF, RemoteViews>()
+                for (s in distinctSizes) {
+                    sizeMap[s] = buildSingleSizeViews(
+                        widthDp = s.width.toInt(),
+                        heightDp = s.height.toInt(),
+                        maxDensity = perSizeDensity
+                    )
                 }
+                return RemoteViews(sizeMap)
             }
         }
 
-        val minW = options.getInt(
-            if (isLandscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH
-            else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,
-            0
-        ).takeIf { it > 0 } ?: options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
-        val minH = options.getInt(
-            if (isLandscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT
-            else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
-            0
-        ).takeIf { it > 0 } ?: options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
-        if (minW > 0 && minH > 0) {
-            return minW to minH
+        // Android 5–11 (or launchers without OPTION_APPWIDGET_SIZES):
+        // Use portrait (minWidth x maxHeight) and landscape (maxWidth x minHeight) pair
+        // instead of relying on the foreground app's configuration.orientation.
+        val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
+        val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
+        val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0)
+        val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+
+        if (minW > 0 && maxH > 0 && maxW > 0 && minH > 0 && (minW != maxW || maxH != minH)) {
+            val pairDensity = if (kind == WidgetKind.W4X2) 1.85f else 2.0f
+            val portraitViews = buildSingleSizeViews(minW, maxH, maxDensity = pairDensity)
+            val landscapeViews = buildSingleSizeViews(maxW, minH, maxDensity = pairDensity)
+            @Suppress("DEPRECATION")
+            return RemoteViews(landscapeViews, portraitViews)
         }
 
+        val (fallbackW, fallbackH) = if (minW > 0 && maxH > 0) {
+            minW to maxH
+        } else {
+            defaultSizeDp(kind)
+        }
+        return buildSingleSizeViews(fallbackW, fallbackH, maxDensity = 2.5f)
+    }
+
+    private fun defaultSizeDp(kind: WidgetKind): Pair<Int, Int> {
         return when (kind) {
             WidgetKind.W1X1 -> 88 to 88
             WidgetKind.W1X4 -> 348 to 88

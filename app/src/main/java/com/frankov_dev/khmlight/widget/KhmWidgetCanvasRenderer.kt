@@ -45,12 +45,13 @@ object KhmWidgetCanvasRenderer {
         data: ResolvedWidgetData,
         config: WidgetInstanceConfig,
         widthDp: Int,
-        heightDp: Int
+        heightDp: Int,
+        maxDensity: Float = 2.5f
     ): Bitmap {
         val palette = WidgetPaletteResolver.resolve(context, config.colorPreset, config.themeMode)
         val fonts = loadFonts(context)
-        // Cap render density at 2.5f to keep RemoteViews Bitmaps well within Binder IPC memory limits on xxxhdpi devices
-        val density = context.resources.displayMetrics.density.coerceAtMost(2.5f)
+        // Cap render density to keep RemoteViews Bitmaps crisp and safely within Binder/Ashmem limits
+        val density = context.resources.displayMetrics.density.coerceAtMost(maxDensity)
 
         return when (kind) {
             WidgetKind.W1X1 -> render1x1(context, data, config, palette, fonts, density, widthDp, heightDp)

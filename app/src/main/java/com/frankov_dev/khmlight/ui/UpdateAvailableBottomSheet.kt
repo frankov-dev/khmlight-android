@@ -116,42 +116,8 @@ class UpdateAvailableBottomSheet : BottomSheetDialogFragment() {
     }
 
     private fun formatReleaseMarkdown(raw: String): CharSequence {
-        val lines = raw.lines()
-            .dropWhile { it.trim().startsWith("# ") }
-        val htmlLines = mutableListOf<String>()
-
-        for (line in lines) {
-            val trimmed = line.trim()
-            if (trimmed.isEmpty()) {
-                if (htmlLines.isNotEmpty() && htmlLines.last() != "<br>") {
-                    htmlLines.add("<br>")
-                }
-                continue
-            }
-
-            var escaped = trimmed
-                .replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-
-            escaped = when {
-                escaped.startsWith("### ") -> "<b>${escaped.removePrefix("### ").trim()}</b>"
-                escaped.startsWith("## ") -> "<b>${escaped.removePrefix("## ").trim()}</b>"
-                escaped.startsWith("# ") -> "<b>${escaped.removePrefix("# ").trim()}</b>"
-                escaped.startsWith("- ") -> "• ${escaped.removePrefix("- ").trim()}"
-                escaped.startsWith("* ") -> "• ${escaped.removePrefix("* ").trim()}"
-                else -> escaped
-            }
-
-            escaped = BOLD_REGEX.replace(escaped) { "<b>${it.groupValues[1]}</b>" }
-            escaped = CODE_REGEX.replace(escaped) { it.groupValues[1] }
-            htmlLines.add(escaped)
-        }
-
-        val joined = htmlLines.joinToString("<br>")
-            .replace("(<br>){3,}".toRegex(), "<br><br>")
-            .trim()
-        return HtmlCompat.fromHtml(joined, HtmlCompat.FROM_HTML_MODE_COMPACT).trim()
+        val html = markdownToHtml(raw)
+        return HtmlCompat.fromHtml(html, HtmlCompat.FROM_HTML_MODE_COMPACT).trim()
     }
 
     override fun onDestroyView() {
@@ -160,7 +126,12 @@ class UpdateAvailableBottomSheet : BottomSheetDialogFragment() {
     }
 
     companion object {
-        private val BOLD_REGEX = Regex("""\*\*(.+?)\*\*""")
+        private val HEADING_REGEX = Regex("""^(#{1,6})\s+(.+)$""")
+        private val HR_REGEX = Regex("""^([-*_])\1{2,}$""")
+        private val LINK_REGEX = Regex("""\[([^\]]+)]\((https?://[^)\s]+)\)""")
+        private val BOLD_REGEX = Regex("""\*\*(.+?)\*\*|__(.+?)__""")
+        private val ITALIC_REGEX = Regex("""(?<!\*)\*([^*\n]+)\*(?!\*)""")
+        private val STRIKE_REGEX = Regex("""~~(.+?)~~""")
         private val CODE_REGEX = Regex("""`([^`]+)`""")
         private const val ARG_CURRENT_VERSION = "current_version"
         private const val ARG_NEW_VERSION = "new_version"
@@ -168,6 +139,69 @@ class UpdateAvailableBottomSheet : BottomSheetDialogFragment() {
         private const val ARG_RELEASE_URL = "release_url"
         private const val ARG_APK_URL = "apk_url"
         private const val ARG_APK_SIZE = "apk_size"
+
+        internal fun markdownToHtml(raw: String): String {
+            val lines = raw.lines()
+                .dropWhile { it.isBlank() }
+                .dropWhile { it.trim().startsWith("# ") }
+                .dropWhile { it.isBlank() }
+
+            val htmlLines = mutableListOf<String>()
+            var inCodeBlock = false
+
+            for (line in lines) {
+                val trimmed = line.trim()
+                if (trimmed.startsWith("```")) {
+                    inCodeBlock = !inCodeBlock
+                    continue
+                }
+                if (trimmed.isEmpty()) {
+                    if (htmlLines.isNotEmpty() && htmlLines.last() != "<br>") {
+                        htmlLines.add("<br>")
+                    }
+                    continue
+                }
+                if (!inCodeBlock && HR_REGEX.matches(trimmed)) {
+                    if (htmlLines.isNotEmpty() && htmlLines.last() != "<br>") {
+                        htmlLines.add("<br>")
+                    }
+                    continue
+                }
+
+                var escaped = trimmed
+                    .replace("&", "&amp;")
+                    .replace("<", "&lt;")
+                    .replace(">", "&gt;")
+
+                if (inCodeBlock) {
+                    htmlLines.add("<tt>$escaped</tt>")
+                    continue
+                }
+
+                val headingMatch = HEADING_REGEX.matchEntire(escaped)
+                escaped = when {
+                    headingMatch != null -> "<b>${headingMatch.groupValues[2].trim()}</b>"
+                    escaped.startsWith("&gt; ") -> "<i>${escaped.removePrefix("&gt; ").trim()}</i>"
+                    escaped.startsWith("- ") -> "• ${escaped.removePrefix("- ").trim()}"
+                    escaped.startsWith("* ") -> "• ${escaped.removePrefix("* ").trim()}"
+                    else -> escaped
+                }
+
+                escaped = LINK_REGEX.replace(escaped) { it.groupValues[1] }
+                escaped = CODE_REGEX.replace(escaped) { "<tt>${it.groupValues[1]}</tt>" }
+                escaped = BOLD_REGEX.replace(escaped) { match ->
+                    val content = match.groupValues[1].ifEmpty { match.groupValues[2] }
+                    "<b>$content</b>"
+                }
+                escaped = ITALIC_REGEX.replace(escaped) { "<i>${it.groupValues[1]}</i>" }
+                escaped = STRIKE_REGEX.replace(escaped) { "<s>${it.groupValues[1]}</s>" }
+                htmlLines.add(escaped)
+            }
+
+            return htmlLines.joinToString("<br>")
+                .replace("(<br>){3,}".toRegex(), "<br><br>")
+                .trim()
+        }
 
         fun newInstance(
             currentVersion: String,
