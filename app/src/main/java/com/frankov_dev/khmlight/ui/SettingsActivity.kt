@@ -94,8 +94,10 @@ class SettingsActivity : AppCompatActivity() {
                 LocationEditorBottomSheet.ACTION_SAVE -> {
                     prefs.upsertLocation(loc)
                     renderLocationLists()
-                    WidgetUpdater.updateAllWidgets(applicationContext)
-                    OutageAlarmScheduler.scheduleFromCacheAsync(applicationContext)
+                    OutageAlarmScheduler.seedSignaturesAndScheduleFromCacheAsync(
+                        context = applicationContext,
+                        alsoUpdateWidgets = true
+                    )
                     if (loc.notifyEnabled) requestPermissionIfNeeded()
                     Snackbar.make(
                         binding.root,
@@ -310,8 +312,12 @@ class SettingsActivity : AppCompatActivity() {
                     isChecked = loc.notifyEnabled
                     setOnCheckedChangeListener { _, isChecked ->
                         prefs.setLocationNotifyEnabled(loc.id, isChecked)
-                        if (isChecked) requestPermissionIfNeeded()
-                        OutageAlarmScheduler.scheduleFromCacheAsync(applicationContext)
+                        if (isChecked) {
+                            requestPermissionIfNeeded()
+                            OutageAlarmScheduler.seedSignaturesAndScheduleFromCacheAsync(applicationContext)
+                        } else {
+                            OutageAlarmScheduler.scheduleFromCacheAsync(applicationContext)
+                        }
                     }
                 }
                 binding.llNotifLocations.addView(sw)

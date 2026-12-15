@@ -111,6 +111,7 @@ class LocationBlocksAdapter(
         val binding: ItemLocationBlockBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
+        private var lastQueueId: String? = null
         private var lastHeroBgColor: Int? = null
         private var lastIntervalsSignature: String? = null
         private val rowBindings = mutableListOf<ItemIntervalRowBinding>()
@@ -119,6 +120,10 @@ class LocationBlocksAdapter(
         fun bind(group: LocationQueueGroup, showDragHandle: Boolean) {
             val ctx = binding.root.context
             val schedule = daySchedule ?: return
+            if (lastQueueId != group.queueId) {
+                lastQueueId = group.queueId
+                lastHeroBgColor = null
+            }
             val density = ctx.resources.displayMetrics.density
             val primaryLoc = group.primary
             val extraCount = group.locations.size - 1

@@ -38,7 +38,8 @@ object WidgetPaletteResolver {
             WidgetThemeMode.LIGHT -> false
             WidgetThemeMode.DARK -> true
             WidgetThemeMode.SYSTEM -> {
-                val mask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                val sysConfig = context.applicationContext.resources.configuration
+                val mask = sysConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
                 mask == Configuration.UI_MODE_NIGHT_YES
             }
         }

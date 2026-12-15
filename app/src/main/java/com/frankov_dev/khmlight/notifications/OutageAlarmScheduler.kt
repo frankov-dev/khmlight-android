@@ -10,8 +10,10 @@ import com.frankov_dev.khmlight.data.OutagesFeed
 import com.frankov_dev.khmlight.data.PrefsManager
 import com.frankov_dev.khmlight.util.TimeUtils
 import com.frankov_dev.khmlight.widget.WidgetUpdater
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 object OutageAlarmScheduler {
@@ -20,6 +22,7 @@ object OutageAlarmScheduler {
     const val EXTRA_QUEUE_IDS = "queue_ids"
     const val EXTRA_EVENT_TIMES = "event_times"
     const val EXTRA_INTERVAL_ENDS = "interval_ends"
+    const val EXTRA_EVENT_EPOCHS = "event_epochs"
     const val EXTRA_LEAD_MINUTES = "lead_minutes"
 
     const val TYPE_OUTAGE_WARNING = "outage_warning"
@@ -30,10 +33,31 @@ object OutageAlarmScheduler {
     private const val REQ_POWER_ON = 3002
     private const val REQ_WIDGET_TRANSITION = 3003
 
+    private val schedulerScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> }
+    )
+
     fun scheduleFromCacheAsync(context: Context) {
         val appCtx = context.applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
+        schedulerScope.launch {
             val feed = OutageRepository(appCtx).loadCachedFeed().first
+            schedule(appCtx, feed)
+        }
+    }
+
+    fun seedSignaturesAndScheduleFromCacheAsync(
+        context: Context,
+        alsoUpdateWidgets: Boolean = false
+    ) {
+        val appCtx = context.applicationContext
+        schedulerScope.launch {
+            val feed = OutageRepository(appCtx).loadCachedFeed().first
+            if (feed != null) {
+                PrefsManager(appCtx).seedSeenSignatures(feed)
+            }
+            if (alsoUpdateWidgets) {
+                WidgetUpdater.updateAllWidgetsSuspend(appCtx, feed)
+            }
             schedule(appCtx, feed)
         }
     }
@@ -155,6 +179,7 @@ object OutageAlarmScheduler {
             putStringArrayListExtra(EXTRA_QUEUE_IDS, ArrayList(events.map { it.queueId }))
             putStringArrayListExtra(EXTRA_EVENT_TIMES, ArrayList(events.map { it.eventTimeLabel }))
             putStringArrayListExtra(EXTRA_INTERVAL_ENDS, ArrayList(events.map { it.intervalEndLabel }))
+            putExtra(EXTRA_EVENT_EPOCHS, events.map { it.eventEpochMs }.toLongArray())
             putExtra(EXTRA_LEAD_MINUTES, leadMinutes)
         }
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

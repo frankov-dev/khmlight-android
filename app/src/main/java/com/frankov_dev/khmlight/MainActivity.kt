@@ -127,7 +127,7 @@ class MainActivity : AppCompatActivity() {
             recreate()
             return
         }
-        viewModel.syncPrefsFromStorage()
+        viewModel.onAppResumed()
     }
 
     private fun setupDynamicChrome() {
@@ -435,9 +435,11 @@ class MainActivity : AppCompatActivity() {
             lastRenderedTab = state.activeTab
         }
 
-        renderMyQueueTab(state, state.feed)
-        renderAllQueuesTab(state, state.feed)
-        renderHistoryTab(state, state.feed)
+        when (state.activeTab) {
+            MainTab.MY_QUEUE -> renderMyQueueTab(state, state.feed)
+            MainTab.ALL_QUEUES -> renderAllQueuesTab(state, state.feed)
+            MainTab.HISTORY -> renderHistoryTab(state, state.feed)
+        }
     }
 
     private fun renderMyQueueTab(state: MainUiState, feed: OutagesFeed) {

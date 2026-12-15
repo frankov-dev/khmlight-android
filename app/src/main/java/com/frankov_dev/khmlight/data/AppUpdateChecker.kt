@@ -1,10 +1,13 @@
 package com.frankov_dev.khmlight.data
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -33,12 +36,13 @@ object AppUpdateChecker {
         "https://github.com/frankov-dev/khmlight-android/releases"
 
     private const val TIMEOUT_MS = 12_000
+    private const val MAX_RESPONSE_BYTES = 1024 * 1024
     private const val AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
 
     fun getCurrentVersionName(context: Context): String {
         return runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.0.1"
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.1.1"
     }
 
     /**
@@ -79,6 +83,7 @@ object AppUpdateChecker {
                 UpdateCheckResult.UpToDate(currentVersion)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             if (force) {
                 UpdateCheckResult.Error(e.localizedMessage ?: e.javaClass.simpleName)
             } else {
@@ -103,12 +108,31 @@ object AppUpdateChecker {
                 return null
             }
             if (code !in 200..299) {
+                runCatching { connection.errorStream?.close() }
                 throw IOException("HTTP $code")
             }
-            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val body = readTextLimited(connection.inputStream, MAX_RESPONSE_BYTES)
             return parseReleaseJson(body)
         } finally {
             connection.disconnect()
+        }
+    }
+
+    private fun readTextLimited(stream: InputStream, maxBytes: Int): String {
+        stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IOException("Response exceeds $maxBytes bytes")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toString(Charsets.UTF_8.name())
         }
     }
 

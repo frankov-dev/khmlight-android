@@ -7,8 +7,10 @@ import com.frankov_dev.khmlight.data.OutageRepository
 import com.frankov_dev.khmlight.data.PrefsManager
 import com.frankov_dev.khmlight.data.SavedLocationCodec
 import com.frankov_dev.khmlight.widget.WidgetUpdater
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class OutageAlarmReceiver : BroadcastReceiver() {
@@ -20,9 +22,11 @@ class OutageAlarmReceiver : BroadcastReceiver() {
         val queueIds = intent.getStringArrayListExtra(OutageAlarmScheduler.EXTRA_QUEUE_IDS).orEmpty()
         val eventTimes = intent.getStringArrayListExtra(OutageAlarmScheduler.EXTRA_EVENT_TIMES).orEmpty()
         val intervalEnds = intent.getStringArrayListExtra(OutageAlarmScheduler.EXTRA_INTERVAL_ENDS).orEmpty()
+        val eventEpochs = intent.getLongArrayExtra(OutageAlarmScheduler.EXTRA_EVENT_EPOCHS)
         val leadMinutes = intent.getIntExtra(OutageAlarmScheduler.EXTRA_LEAD_MINUTES, 15)
+        val nowMs = System.currentTimeMillis()
 
-        CoroutineScope(Dispatchers.IO).launch {
+        receiverScope.launch {
             try {
                 val prefs = PrefsManager(appCtx)
                 val enabledLocations = prefs.getSavedLocations().filter { it.notifyEnabled }
@@ -33,6 +37,12 @@ class OutageAlarmReceiver : BroadcastReceiver() {
                     if (queueId !in enabledQueues) continue
                     val eventTime = eventTimes.getOrNull(i).orEmpty()
                     val intervalEnd = intervalEnds.getOrNull(i).orEmpty()
+                    val eventEpochMs = eventEpochs?.getOrNull(i) ?: -1L
+                    val effectiveLeadMinutes = ScheduleChangeDetector.computeEffectiveLeadMinutes(
+                        eventEpochMs = eventEpochMs,
+                        nowEpochMs = nowMs,
+                        fallbackLeadMinutes = leadMinutes
+                    ) ?: continue
                     val label = SavedLocationCodec.formatQuotedLabel(enabledLocations, queueId)
 
                     when (type) {
@@ -42,7 +52,7 @@ class OutageAlarmReceiver : BroadcastReceiver() {
                                     context = appCtx,
                                     queueId = queueId,
                                     locationLabel = label,
-                                    leadMinutes = leadMinutes,
+                                    leadMinutes = effectiveLeadMinutes,
                                     startTime = eventTime,
                                     endTime = intervalEnd
                                 )
@@ -54,7 +64,7 @@ class OutageAlarmReceiver : BroadcastReceiver() {
                                     context = appCtx,
                                     queueId = queueId,
                                     locationLabel = label,
-                                    leadMinutes = leadMinutes,
+                                    leadMinutes = effectiveLeadMinutes,
                                     endTime = eventTime
                                 )
                             }
@@ -70,5 +80,11 @@ class OutageAlarmReceiver : BroadcastReceiver() {
                 pending.finish()
             }
         }
+    }
+
+    companion object {
+        private val receiverScope = CoroutineScope(
+            SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> }
+        )
     }
 }

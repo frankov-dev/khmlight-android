@@ -24,6 +24,8 @@ class SyncScheduleWorker(
         val enabledLocations = prefs.getSavedLocations().filter { it.notifyEnabled }
         if (enabledLocations.isNotEmpty() && prefs.isNotifyScheduleChangeEnabled()) {
             val notifyQueues = enabledLocations.map { it.queueId }.distinct()
+            val hasPermission = NotificationHelper.hasNotificationPermission(applicationContext)
+            val quietHoursNow = NotificationHelper.isQuietHoursActiveNow(applicationContext)
             for (queueId in notifyQueues) {
                 val label = SavedLocationCodec.formatQuotedLabel(enabledLocations, queueId)
                 val changes = ScheduleChangeDetector.detectChanges(
@@ -31,7 +33,9 @@ class SyncScheduleWorker(
                     newFeed = newFeed,
                     queueId = queueId,
                     lastNotifiedTodaySig = prefs.getLastNotifiedTodaySignature(queueId),
-                    lastNotifiedTomorrowSig = prefs.getLastNotifiedTomorrowSignature(queueId)
+                    lastNotifiedTomorrowSig = prefs.getLastNotifiedTomorrowSignature(queueId),
+                    pendingTodaySig = prefs.getPendingTodaySignature(queueId),
+                    pendingTomorrowSig = prefs.getPendingTomorrowSignature(queueId)
                 )
                 for (change in changes) {
                     when (change) {
@@ -41,19 +45,28 @@ class SyncScheduleWorker(
                                 change.queueId,
                                 change.intervals
                             )
-                            prefs.setLastNotifiedTodaySignature(queueId, sig)
-                            val deltaLabel = newFeed.schedules[change.date]
-                                ?.computeQueueDiff(change.queueId)
-                                ?.formatDeltaShort()
-                                ?.takeIf { it.isNotBlank() }
-                            NotificationHelper.showTodayScheduleChanged(
+                            val deltaLabel = if (!change.isFirstPublication) {
+                                newFeed.schedules[change.date]
+                                    ?.computeQueueDiff(change.queueId)
+                                    ?.formatDeltaShort()
+                                    ?.takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            }
+                            val posted = NotificationHelper.showTodayScheduleChanged(
                                 context = applicationContext,
                                 queueId = change.queueId,
                                 locationLabel = label,
                                 intervals = change.intervals,
                                 totalHoursOff = change.totalHoursOff,
-                                deltaLabel = deltaLabel
+                                deltaLabel = deltaLabel,
+                                isFirstPublication = change.isFirstPublication
                             )
+                            if (posted) {
+                                prefs.setLastNotifiedTodaySignature(queueId, sig)
+                            } else if (hasPermission && quietHoursNow) {
+                                prefs.setPendingTodaySignature(queueId, sig)
+                            }
                         }
                         is ScheduleChangeEvent.TomorrowPublished -> {
                             val sig = ScheduleChangeDetector.buildSignature(
@@ -61,14 +74,18 @@ class SyncScheduleWorker(
                                 change.queueId,
                                 change.intervals
                             )
-                            prefs.setLastNotifiedTomorrowSignature(queueId, sig)
-                            NotificationHelper.showTomorrowSchedulePublished(
+                            val posted = NotificationHelper.showTomorrowSchedulePublished(
                                 context = applicationContext,
                                 queueId = change.queueId,
                                 locationLabel = label,
                                 intervals = change.intervals,
                                 totalHoursOff = change.totalHoursOff
                             )
+                            if (posted) {
+                                prefs.setLastNotifiedTomorrowSignature(queueId, sig)
+                            } else if (hasPermission && quietHoursNow) {
+                                prefs.setPendingTomorrowSignature(queueId, sig)
+                            }
                         }
                     }
                 }

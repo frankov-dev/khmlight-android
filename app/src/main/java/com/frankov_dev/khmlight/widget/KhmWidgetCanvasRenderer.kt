@@ -786,15 +786,45 @@ object KhmWidgetCanvasRenderer {
         var cursorX = left
         val gap = 6f * scale
         val padH = 9f * scale
+        val overflowPadH = 7f * scale
         val radius = height / 2f
 
-        for (interval in data.intervals) {
-            val label = "${interval.start}–${interval.end}"
-            val chipW = chipTextPaint.measureText(label) + padH * 2f
-            if (cursorX + chipW > maxRight) break
+        val labels = data.intervals.map { "${it.start}–${it.end}" }
+        val widths = labels.map { chipTextPaint.measureText(it) + padH * 2f }
+
+        for (i in labels.indices) {
+            val chipW = widths[i]
+            val remainingAfterThis = labels.lastIndex - i
+
+            val canDrawChip = when (remainingAfterThis) {
+                0 -> cursorX + chipW <= maxRight
+                1 -> {
+                    val lastChipFits = cursorX + chipW + gap + widths[i + 1] <= maxRight
+                    val overflowOneW = chipTextPaint.measureText("+1") + overflowPadH * 2f
+                    val overflowOneFits = cursorX + chipW + gap + overflowOneW <= maxRight
+                    lastChipFits || overflowOneFits
+                }
+                else -> {
+                    val overflowW = chipTextPaint.measureText("+$remainingAfterThis") + overflowPadH * 2f
+                    cursorX + chipW + gap + overflowW <= maxRight
+                }
+            }
+
+            if (!canDrawChip) {
+                val hiddenCount = labels.size - i
+                val overflowLabel = "+$hiddenCount"
+                val overflowW = chipTextPaint.measureText(overflowLabel) + overflowPadH * 2f
+                if (cursorX + overflowW <= maxRight) {
+                    val rect = RectF(cursorX, top, cursorX + overflowW, top + height)
+                    canvas.drawRoundRect(rect, radius, radius, fillPaint)
+                    drawCenteredText(canvas, overflowLabel, rect.centerX(), rect.centerY(), chipTextPaint)
+                }
+                break
+            }
+
             val rect = RectF(cursorX, top, cursorX + chipW, top + height)
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
-            drawCenteredText(canvas, label, rect.centerX(), rect.centerY(), chipTextPaint)
+            drawCenteredText(canvas, labels[i], rect.centerX(), rect.centerY(), chipTextPaint)
             cursorX += chipW + gap
         }
     }

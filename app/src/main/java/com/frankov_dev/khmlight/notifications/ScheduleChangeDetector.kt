@@ -14,7 +14,8 @@ data class ScheduledEvent(
     val eventTimeLabel: String,
     val intervalEndLabel: String,
     val leadMinutes: Int,
-    val queueId: String = ""
+    val queueId: String = "",
+    val eventEpochMs: Long = triggerEpochMs + leadMinutes * 60_000L
 )
 
 data class UpcomingAlarms(
@@ -36,7 +37,8 @@ sealed class ScheduleChangeEvent {
         val date: String,
         val queueId: String,
         val intervals: List<OutageInterval>,
-        val totalHoursOff: Double
+        val totalHoursOff: Double,
+        val isFirstPublication: Boolean = false
     ) : ScheduleChangeEvent()
 
     data class TomorrowPublished(
@@ -57,12 +59,28 @@ object ScheduleChangeDetector {
     }
 
     /**
+     * Resolves actual remaining minutes until [eventEpochMs] when an alarm fires (accounting for
+     * Doze/idle delays). Returns null if the event is imminent (< 30s) or already passed.
+     */
+    fun computeEffectiveLeadMinutes(
+        eventEpochMs: Long,
+        nowEpochMs: Long,
+        fallbackLeadMinutes: Int
+    ): Int? {
+        if (eventEpochMs <= 0L) return fallbackLeadMinutes.coerceAtLeast(1)
+        val remainingMs = eventEpochMs - nowEpochMs
+        if (remainingMs <= 30_000L) return null
+        return ((remainingMs + 30_000L) / 60_000L).toInt().coerceAtLeast(1)
+    }
+
+    /**
      * Quiet hours: 23:00 .. 06:59 (local Kyiv hour).
      */
     fun isInQuietHours(hourOfDay: Int): Boolean = hourOfDay >= 23 || hourOfDay < 7
 
     /**
-     * Detect real changes ONLY for the given queue on today, or first appearance of tomorrow's schedule.
+     * Detect real changes ONLY for the given queue on today (including first publication if absent
+     * from previous cache, or deferred quiet-hours notification), or appearance/update of tomorrow's schedule.
      */
     fun detectChanges(
         oldFeed: OutagesFeed?,
@@ -70,37 +88,52 @@ object ScheduleChangeDetector {
         queueId: String,
         lastNotifiedTodaySig: String?,
         lastNotifiedTomorrowSig: String?,
-        today: LocalDate = TimeUtils.nowKyiv().toLocalDate()
+        today: LocalDate = TimeUtils.nowKyiv().toLocalDate(),
+        pendingTodaySig: String? = null,
+        pendingTomorrowSig: String? = null
     ): List<ScheduleChangeEvent> {
         val events = mutableListOf<ScheduleChangeEvent>()
         val todayStr = today.toString()
         val tomorrowStr = today.plusDays(1).toString()
+        val todayPrefix = "$todayStr|$queueId|"
+        val tomorrowPrefix = "$tomorrowStr|$queueId|"
 
-        // 1. Check today's intervals
+        // 1. Check today's intervals (change, first morning publication, or deferred overnight notification)
         val newTodayQ = newFeed.schedules[todayStr]?.queues?.get(queueId)
         val oldTodayQ = oldFeed?.schedules?.get(todayStr)?.queues?.get(queueId)
-        if (newTodayQ != null && oldTodayQ != null) {
+        if (newTodayQ != null) {
             val newSig = buildSignature(todayStr, queueId, newTodayQ.intervals)
-            val oldSig = buildSignature(todayStr, queueId, oldTodayQ.intervals)
-            if (newSig != oldSig && newSig != lastNotifiedTodaySig) {
+            val alreadyNotifiedToday = newSig == lastNotifiedTodaySig
+            val alreadyNotifiedAsTomorrow = newSig == lastNotifiedTomorrowSig
+            val hasDeferredToday = pendingTodaySig?.startsWith(todayPrefix) == true && !alreadyNotifiedAsTomorrow
+            val hasDeferredRolledOverTomorrow =
+                pendingTomorrowSig?.startsWith(todayPrefix) == true && !alreadyNotifiedAsTomorrow
+
+            val changedFromOld = oldTodayQ != null &&
+                newSig != buildSignature(todayStr, queueId, oldTodayQ.intervals)
+            val firstMorningPublication = oldFeed != null && oldTodayQ == null && !alreadyNotifiedAsTomorrow
+
+            if (!alreadyNotifiedToday && (changedFromOld || firstMorningPublication || hasDeferredToday || hasDeferredRolledOverTomorrow)) {
                 events.add(
                     ScheduleChangeEvent.TodayChanged(
                         date = todayStr,
                         queueId = queueId,
                         intervals = newTodayQ.intervals,
-                        totalHoursOff = newTodayQ.totalHoursOff
+                        totalHoursOff = newTodayQ.totalHoursOff,
+                        isFirstPublication = firstMorningPublication || (hasDeferredRolledOverTomorrow && !changedFromOld && !hasDeferredToday)
                     )
                 )
             }
         }
 
-        // 2. Check tomorrow's schedule first appearance (or update after appearing)
+        // 2. Check tomorrow's schedule first appearance (or update after appearing, or deferred quiet-hours)
         val newTomorrowQ = newFeed.schedules[tomorrowStr]?.queues?.get(queueId)
         if (newTomorrowQ != null) {
             val newSig = buildSignature(tomorrowStr, queueId, newTomorrowQ.intervals)
             val oldTomorrowQ = oldFeed?.schedules?.get(tomorrowStr)?.queues?.get(queueId)
             val oldSig = oldTomorrowQ?.let { buildSignature(tomorrowStr, queueId, it.intervals) }
-            if (newSig != oldSig && newSig != lastNotifiedTomorrowSig) {
+            val hasDeferredTomorrow = pendingTomorrowSig?.startsWith(tomorrowPrefix) == true
+            if (newSig != lastNotifiedTomorrowSig && (newSig != oldSig || hasDeferredTomorrow)) {
                 events.add(
                     ScheduleChangeEvent.TomorrowPublished(
                         date = tomorrowStr,
@@ -236,7 +269,8 @@ object ScheduleChangeDetector {
                         eventTimeLabel = seg.startLabel,
                         intervalEndLabel = seg.endLabel,
                         leadMinutes = leadMinutes,
-                        queueId = queueId
+                        queueId = queueId,
+                        eventEpochMs = seg.startMs
                     )
                     if (bestOutageMs == null || outageTriggerMs < bestOutageMs) {
                         bestOutageMs = outageTriggerMs
@@ -254,7 +288,8 @@ object ScheduleChangeDetector {
                         eventTimeLabel = seg.endLabel,
                         intervalEndLabel = seg.endLabel,
                         leadMinutes = leadMinutes,
-                        queueId = queueId
+                        queueId = queueId,
+                        eventEpochMs = seg.endMs
                     )
                     if (bestPowerOnMs == null || powerOnTriggerMs < bestPowerOnMs) {
                         bestPowerOnMs = powerOnTriggerMs

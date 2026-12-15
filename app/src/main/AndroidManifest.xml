@@ -101,13 +101,15 @@
             android:name=".notifications.OutageAlarmReceiver"
             android:exported="false" />
 
-        <!-- Re-arm alarms and periodic sync after reboot or app update -->
+        <!-- Re-arm alarms and periodic sync after reboot, app update, or clock/timezone change -->
         <receiver
             android:name=".notifications.BootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
 

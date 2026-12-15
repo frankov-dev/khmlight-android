@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.os.Build
 import android.util.AttributeSet
 import android.view.View
 import androidx.core.content.ContextCompat
@@ -160,9 +161,15 @@ class TimelineBarView @JvmOverloads constructor(
     }
 
     private fun updatePulseState() {
+        val animatorsEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ValueAnimator.areAnimatorsEnabled()
+        } else {
+            true
+        }
         val shouldPulse = isAttachedToWindow &&
             windowVisibility == VISIBLE &&
-            visibility == VISIBLE &&
+            isShown &&
+            animatorsEnabled &&
             currentMinute != null &&
             showHourLabels &&
             !isInEditMode

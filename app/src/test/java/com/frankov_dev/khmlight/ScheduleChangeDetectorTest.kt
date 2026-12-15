@@ -282,4 +282,149 @@ class ScheduleChangeDetectorTest {
             at2300.nextPowerOnWarning?.triggerEpochMs
         )
     }
+
+    @Test
+    fun detectsFirstMorningTodayPublicationWhenAbsentFromOldFeed() {
+        val yesterdayOnly = feedOf(
+            "2026-11-21" to mapOf("1.1" to listOf(OutageInterval("06:00", "10:00")))
+        )
+        val newTodayIntervals = listOf(OutageInterval("08:00", "12:00"))
+        val withToday = feedOf(
+            "2026-11-22" to mapOf("1.1" to newTodayIntervals)
+        )
+
+        val changes = ScheduleChangeDetector.detectChanges(
+            oldFeed = yesterdayOnly,
+            newFeed = withToday,
+            queueId = "1.1",
+            lastNotifiedTodaySig = null,
+            lastNotifiedTomorrowSig = null,
+            today = today
+        )
+        assertEquals(1, changes.size)
+        val ev = changes[0] as ScheduleChangeEvent.TodayChanged
+        assertTrue(ev.isFirstPublication)
+
+        // Fresh install (oldFeed == null) should not spam today notification
+        val freshInstall = ScheduleChangeDetector.detectChanges(
+            oldFeed = null,
+            newFeed = withToday,
+            queueId = "1.1",
+            lastNotifiedTodaySig = null,
+            lastNotifiedTomorrowSig = null,
+            today = today
+        )
+        assertTrue(freshInstall.isEmpty())
+
+        // Already notified yesterday when it was tomorrow -> no duplicate
+        val alreadyNotifiedAsTomorrow = ScheduleChangeDetector.detectChanges(
+            oldFeed = yesterdayOnly,
+            newFeed = withToday,
+            queueId = "1.1",
+            lastNotifiedTodaySig = null,
+            lastNotifiedTomorrowSig = ScheduleChangeDetector.buildSignature("2026-11-22", "1.1", newTodayIntervals),
+            today = today
+        )
+        assertTrue(alreadyNotifiedAsTomorrow.isEmpty())
+    }
+
+    @Test
+    fun deliversDeferredQuietHoursNotificationsAfterQuietHoursEnd() {
+        val todayInts = listOf(OutageInterval("10:00", "14:00"))
+        val unchangedFeed = feedOf(
+            "2026-11-22" to mapOf("1.1" to todayInts)
+        )
+        val sig = ScheduleChangeDetector.buildSignature("2026-11-22", "1.1", todayInts)
+
+        // Deferred today change replays even when cache already matches newFeed (304)
+        val replayedToday = ScheduleChangeDetector.detectChanges(
+            oldFeed = unchangedFeed,
+            newFeed = unchangedFeed,
+            queueId = "1.1",
+            lastNotifiedTodaySig = null,
+            lastNotifiedTomorrowSig = null,
+            today = today,
+            pendingTodaySig = sig
+        )
+        assertEquals(1, replayedToday.size)
+        val todayEv = replayedToday[0] as ScheduleChangeEvent.TodayChanged
+        assertFalse(todayEv.isFirstPublication)
+
+        // Deferred tomorrow published at 23:10 rolls over to today at 07:05
+        val rolledOver = ScheduleChangeDetector.detectChanges(
+            oldFeed = unchangedFeed,
+            newFeed = unchangedFeed,
+            queueId = "1.1",
+            lastNotifiedTodaySig = null,
+            lastNotifiedTomorrowSig = null,
+            today = today,
+            pendingTomorrowSig = sig
+        )
+        assertEquals(1, rolledOver.size)
+        val rolledEv = rolledOver[0] as ScheduleChangeEvent.TodayChanged
+        assertTrue(rolledEv.isFirstPublication)
+
+        // Overnight change reverted back to already-notified tomorrow schedule -> no duplicate at 07:05
+        val revertedSig = ScheduleChangeDetector.buildSignature(
+            "2026-11-22",
+            "1.1",
+            listOf(OutageInterval("08:00", "12:00"))
+        )
+        val revertedNoDuplicate = ScheduleChangeDetector.detectChanges(
+            oldFeed = unchangedFeed,
+            newFeed = unchangedFeed,
+            queueId = "1.1",
+            lastNotifiedTodaySig = null,
+            lastNotifiedTomorrowSig = sig,
+            today = today,
+            pendingTodaySig = revertedSig,
+            pendingTomorrowSig = revertedSig
+        )
+        assertTrue(revertedNoDuplicate.isEmpty())
+    }
+
+    @Test
+    fun computeEffectiveLeadMinutesAdjustsForDozeDelayAndDropsExpiredEvents() {
+        val eventMs = ZonedDateTime.of(today, LocalTime.of(14, 0), kyiv).toInstant().toEpochMilli()
+
+        // Delivered on time (15 min before)
+        assertEquals(
+            15,
+            ScheduleChangeDetector.computeEffectiveLeadMinutes(
+                eventEpochMs = eventMs,
+                nowEpochMs = eventMs - 15 * 60_000L,
+                fallbackLeadMinutes = 15
+            )
+        )
+
+        // Delayed 6 min in Doze (9 min remaining)
+        assertEquals(
+            9,
+            ScheduleChangeDetector.computeEffectiveLeadMinutes(
+                eventEpochMs = eventMs,
+                nowEpochMs = eventMs - 9 * 60_000L,
+                fallbackLeadMinutes = 15
+            )
+        )
+
+        // Delayed past event start -> dropped (null)
+        assertEquals(
+            null,
+            ScheduleChangeDetector.computeEffectiveLeadMinutes(
+                eventEpochMs = eventMs,
+                nowEpochMs = eventMs + 2 * 60_000L,
+                fallbackLeadMinutes = 15
+            )
+        )
+
+        // Event < 30s away -> dropped (null)
+        assertEquals(
+            null,
+            ScheduleChangeDetector.computeEffectiveLeadMinutes(
+                eventEpochMs = eventMs,
+                nowEpochMs = eventMs - 20_000L,
+                fallbackLeadMinutes = 15
+            )
+        )
+    }
 }

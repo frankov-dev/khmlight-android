@@ -8,8 +8,6 @@ import com.frankov_dev.khmlight.data.OutagesFeed
 import com.frankov_dev.khmlight.data.PrefsManager
 import com.frankov_dev.khmlight.data.SavedLocation
 import com.frankov_dev.khmlight.notifications.OutageAlarmScheduler
-import com.frankov_dev.khmlight.notifications.ScheduleChangeDetector
-import com.frankov_dev.khmlight.util.TimeUtils
 import com.frankov_dev.khmlight.widget.WidgetUpdater
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +58,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
+    private var initialLoadJob: Job? = null
     private var refreshJob: Job? = null
     private val pendingRevisionCallbacks = mutableMapOf<String, MutableList<(Boolean) -> Unit>>()
 
@@ -72,7 +71,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadInitial() {
-        viewModelScope.launch {
+        initialLoadJob = viewModelScope.launch {
             val (cached, syncedMs) = repository.loadCachedFeed()
             if (cached != null) {
                 _uiState.update {
@@ -161,26 +160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun seedSeenSignatures(feed: OutagesFeed) {
-        val notifyQueues = prefs.getSavedLocations()
-            .filter { it.notifyEnabled }
-            .map { it.queueId }
-            .distinct()
-        val today = TimeUtils.todayDateString()
-        val tomorrow = TimeUtils.tomorrowDateString()
-        for (queueId in notifyQueues) {
-            feed.schedules[today]?.queues?.get(queueId)?.let { q ->
-                prefs.setLastNotifiedTodaySignature(
-                    queueId,
-                    ScheduleChangeDetector.buildSignature(today, queueId, q.intervals)
-                )
-            }
-            feed.schedules[tomorrow]?.queues?.get(queueId)?.let { q ->
-                prefs.setLastNotifiedTomorrowSignature(
-                    queueId,
-                    ScheduleChangeDetector.buildSignature(tomorrow, queueId, q.intervals)
-                )
-            }
-        }
+        prefs.seedSeenSignatures(feed)
     }
 
     fun syncPrefsFromStorage() {
@@ -190,6 +170,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(savedLocations = stored, historyFilterLocationId = storedFilter)
             }
+        }
+    }
+
+    fun onAppResumed() {
+        syncPrefsFromStorage()
+        if (initialLoadJob?.isActive == true || refreshJob?.isActive == true) return
+        viewModelScope.launch {
+            val current = _uiState.value
+            val storedSyncMs = prefs.getLastAppSyncMs()
+            val storedHash = prefs.getLastScheduleHash()
+            val cacheMayBeNewer = current.feed == null ||
+                (storedSyncMs != null && storedSyncMs != current.lastAppSyncMs) ||
+                (!storedHash.isNullOrBlank() && storedHash != current.feed.scheduleHash)
+            if (cacheMayBeNewer) {
+                val (cached, syncedMs) = repository.loadCachedFeed()
+                if (cached != null) {
+                    _uiState.update { state ->
+                        state.copy(
+                            feed = cached,
+                            lastAppSyncMs = syncedMs ?: state.lastAppSyncMs,
+                            isLoading = false,
+                            isFromCache = false
+                        )
+                    }
+                }
+            }
+            refresh(showFullLoader = false, force = false)
         }
     }
 

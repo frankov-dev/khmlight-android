@@ -1,5 +1,7 @@
 package com.frankov_dev.khmlight.ui
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -8,13 +10,11 @@ import android.view.View
 import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import androidx.viewpager2.widget.ViewPager2
+import com.frankov_dev.khmlight.R
 import com.google.android.material.card.MaterialCardView
-import java.util.WeakHashMap
 import kotlin.math.abs
 
 object M3Motion {
-
-    private val runningColorAnimators = WeakHashMap<View, ValueAnimator>()
 
     val EMPHASIZED_DECELERATE = PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f)
     val EMPHASIZED_ACCELERATE = PathInterpolator(0.3f, 0.0f, 0.8f, 0.15f)
@@ -144,7 +144,7 @@ object M3Motion {
         toColor: Int,
         durationMs: Long = 260L
     ) {
-        runningColorAnimators.remove(card)?.cancel()
+        cancelColorAnimator(card)
         if (fromColor == null || fromColor == toColor) {
             card.setCardBackgroundColor(toColor)
             return
@@ -155,9 +155,10 @@ object M3Motion {
             addUpdateListener { anim ->
                 card.setCardBackgroundColor(anim.animatedValue as Int)
             }
+            addListener(clearTagOnFinish(card))
             start()
         }
-        runningColorAnimators[card] = animator
+        card.setTag(R.id.tag_color_animator, animator)
     }
 
     /**
@@ -169,7 +170,7 @@ object M3Motion {
         toColor: Int,
         durationMs: Long = 260L
     ) {
-        runningColorAnimators.remove(view)?.cancel()
+        cancelColorAnimator(view)
         if (fromColor == null || fromColor == toColor) {
             view.setBackgroundColor(toColor)
             return
@@ -180,8 +181,30 @@ object M3Motion {
             addUpdateListener { anim ->
                 view.setBackgroundColor(anim.animatedValue as Int)
             }
+            addListener(clearTagOnFinish(view))
             start()
         }
-        runningColorAnimators[view] = animator
+        view.setTag(R.id.tag_color_animator, animator)
+    }
+
+    private fun cancelColorAnimator(view: View) {
+        (view.getTag(R.id.tag_color_animator) as? ValueAnimator)?.cancel()
+        view.setTag(R.id.tag_color_animator, null)
+    }
+
+    private fun clearTagOnFinish(view: View): AnimatorListenerAdapter {
+        return object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (view.getTag(R.id.tag_color_animator) === animation) {
+                    view.setTag(R.id.tag_color_animator, null)
+                }
+            }
+
+            override fun onAnimationCancel(animation: Animator) {
+                if (view.getTag(R.id.tag_color_animator) === animation) {
+                    view.setTag(R.id.tag_color_animator, null)
+                }
+            }
+        }
     }
 }

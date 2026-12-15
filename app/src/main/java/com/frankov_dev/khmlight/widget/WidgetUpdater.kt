@@ -13,12 +13,18 @@ import com.frankov_dev.khmlight.R
 import com.frankov_dev.khmlight.data.OutageRepository
 import com.frankov_dev.khmlight.data.OutagesFeed
 import com.frankov_dev.khmlight.data.PrefsManager
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 object WidgetUpdater {
+
+    private val updaterScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> }
+    )
 
     private val providerEntries = listOf(
         WidgetKind.W1X1 to Widget1x1Provider::class.java,
@@ -29,7 +35,7 @@ object WidgetUpdater {
 
     fun updateAllWidgets(context: Context, feedOverride: OutagesFeed? = null) {
         val appCtx = context.applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
+        updaterScope.launch {
             updateAllWidgetsSuspend(appCtx, feedOverride)
         }
     }
@@ -90,8 +96,10 @@ object WidgetUpdater {
         }
         val manager = AppWidgetManager.getInstance(appCtx)
         for (id in widgetIds) {
-            val views = buildRemoteViews(appCtx, manager, kind, id, feed, syncMs)
-            manager.updateAppWidget(id, views)
+            runCatching {
+                val views = buildRemoteViews(appCtx, manager, kind, id, feed, syncMs)
+                manager.updateAppWidget(id, views)
+            }
         }
     }
 
@@ -102,10 +110,14 @@ object WidgetUpdater {
     ) {
         val manager = AppWidgetManager.getInstance(context)
         for ((kind, cls) in providerEntries) {
-            val ids = manager.getAppWidgetIds(ComponentName(context, cls))
+            val ids = runCatching {
+                manager.getAppWidgetIds(ComponentName(context, cls))
+            }.getOrNull() ?: continue
             for (id in ids) {
-                val views = buildRemoteViews(context, manager, kind, id, feed, lastAppSyncMs)
-                manager.updateAppWidget(id, views)
+                runCatching {
+                    val views = buildRemoteViews(context, manager, kind, id, feed, lastAppSyncMs)
+                    manager.updateAppWidget(id, views)
+                }
             }
         }
     }
@@ -185,7 +197,12 @@ object WidgetUpdater {
                     val s = distinctSizes.first()
                     return buildSingleSizeViews(s.width.toInt(), s.height.toInt(), maxDensity = 2.5f)
                 }
-                val perSizeDensity = if (kind == WidgetKind.W4X2) 1.85f else 2.0f
+                val perSizeDensity = when {
+                    kind == WidgetKind.W4X2 && distinctSizes.size >= 3 -> 1.5f
+                    kind == WidgetKind.W4X2 -> 1.85f
+                    distinctSizes.size >= 3 -> 1.75f
+                    else -> 2.0f
+                }
                 val sizeMap = linkedMapOf<SizeF, RemoteViews>()
                 for (s in distinctSizes) {
                     sizeMap[s] = buildSingleSizeViews(

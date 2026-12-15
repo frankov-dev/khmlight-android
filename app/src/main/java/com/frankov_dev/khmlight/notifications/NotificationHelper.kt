@@ -78,12 +78,12 @@ object NotificationHelper {
         leadMinutes: Int,
         startTime: String,
         endTime: String
-    ) {
-        if (!canPostNow(context)) return
+    ): Boolean {
+        if (!canPostNow(context)) return false
         val label = locationLabel ?: resolveQuotedLabel(context, queueId)
         val title = "Відключення через ${TimeUtils.formatDurationMinutes(leadMinutes)}"
         val body = "$label • світло вимкнуть о $startTime (до $endTime)"
-        post(context, CHANNEL_OUTAGE, idFor(ID_OUTAGE_BASE, queueId), title, body, NotificationCompat.PRIORITY_HIGH)
+        return post(context, CHANNEL_OUTAGE, idFor(ID_OUTAGE_BASE, queueId), title, body, NotificationCompat.PRIORITY_HIGH)
     }
 
     fun showPowerOnWarning(
@@ -92,12 +92,12 @@ object NotificationHelper {
         locationLabel: String? = null,
         leadMinutes: Int,
         endTime: String
-    ) {
-        if (!canPostNow(context)) return
+    ): Boolean {
+        if (!canPostNow(context)) return false
         val label = locationLabel ?: resolveQuotedLabel(context, queueId)
         val title = "Світло увімкнуть через ${TimeUtils.formatDurationMinutes(leadMinutes)}"
         val body = "$label • заживлення о $endTime"
-        post(context, CHANNEL_POWER_ON, idFor(ID_POWER_ON_BASE, queueId), title, body, NotificationCompat.PRIORITY_DEFAULT)
+        return post(context, CHANNEL_POWER_ON, idFor(ID_POWER_ON_BASE, queueId), title, body, NotificationCompat.PRIORITY_DEFAULT)
     }
 
     fun showTodayScheduleChanged(
@@ -106,13 +106,18 @@ object NotificationHelper {
         locationLabel: String? = null,
         intervals: List<OutageInterval>,
         totalHoursOff: Double,
-        deltaLabel: String? = null
-    ) {
-        if (!canPostNow(context)) return
+        deltaLabel: String? = null,
+        isFirstPublication: Boolean = false
+    ): Boolean {
+        if (!canPostNow(context)) return false
         val label = locationLabel ?: resolveQuotedLabel(context, queueId)
-        val title = "Змінився графік на сьогодні"
+        val title = if (isFirstPublication) {
+            "Опубліковано графік на сьогодні"
+        } else {
+            "Змінився графік на сьогодні"
+        }
         val summary = "$label • ${formatIntervalsSummary(intervals, totalHoursOff, deltaLabel)}"
-        post(context, CHANNEL_SCHEDULE, idFor(ID_SCHEDULE_TODAY_BASE, queueId), title, summary, NotificationCompat.PRIORITY_DEFAULT)
+        return post(context, CHANNEL_SCHEDULE, idFor(ID_SCHEDULE_TODAY_BASE, queueId), title, summary, NotificationCompat.PRIORITY_DEFAULT)
     }
 
     fun showTomorrowSchedulePublished(
@@ -121,12 +126,18 @@ object NotificationHelper {
         locationLabel: String? = null,
         intervals: List<OutageInterval>,
         totalHoursOff: Double
-    ) {
-        if (!canPostNow(context)) return
+    ): Boolean {
+        if (!canPostNow(context)) return false
         val label = locationLabel ?: resolveQuotedLabel(context, queueId)
         val title = "Опубліковано графік на завтра"
         val summary = "$label • ${formatIntervalsSummary(intervals, totalHoursOff)}"
-        post(context, CHANNEL_SCHEDULE, idFor(ID_SCHEDULE_TOMORROW_BASE, queueId), title, summary, NotificationCompat.PRIORITY_DEFAULT)
+        return post(context, CHANNEL_SCHEDULE, idFor(ID_SCHEDULE_TOMORROW_BASE, queueId), title, summary, NotificationCompat.PRIORITY_DEFAULT)
+    }
+
+    fun isQuietHoursActiveNow(context: Context): Boolean {
+        val prefs = PrefsManager(context)
+        if (!prefs.isQuietHoursEnabled()) return false
+        return ScheduleChangeDetector.isInQuietHours(TimeUtils.nowKyiv().hour)
     }
 
     private fun resolveQuotedLabel(context: Context, queueId: String): String {
@@ -165,7 +176,7 @@ object NotificationHelper {
         title: String,
         body: String,
         priority: Int
-    ) {
+    ): Boolean {
         ensureChannels(context)
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -187,10 +198,12 @@ object NotificationHelper {
             .setContentIntent(pendingIntent)
             .build()
 
-        try {
+        return try {
             NotificationManagerCompat.from(context).notify(notificationId, notification)
+            true
         } catch (_: SecurityException) {
             // Permission revoked concurrently
+            false
         }
     }
 }

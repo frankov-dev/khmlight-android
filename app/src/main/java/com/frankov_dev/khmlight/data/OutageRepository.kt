@@ -2,12 +2,15 @@ package com.frankov_dev.khmlight.data
 
 import android.content.Context
 import com.frankov_dev.khmlight.util.TimeUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.OffsetDateTime
@@ -29,7 +32,7 @@ class OutageRepository(context: Context) {
     private val userAgent: String by lazy {
         val ver = runCatching {
             appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
-        }.getOrNull() ?: "2.0.1"
+        }.getOrNull() ?: "2.1.1"
         "KHMlight-Android/$ver"
     }
 
@@ -40,7 +43,9 @@ class OutageRepository(context: Context) {
         const val HEALTH_URL = "$BASE_API_URL/health"
         private const val MAX_HISTORY_DAYS = 14
         private const val TIMEOUT_MS = 10_000
+        private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
         private const val MIN_AUTO_SYNC_INTERVAL_MS = 60_000L
+        private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
         private val cacheLock = Any()
         private val syncMutex = Mutex()
 
@@ -130,6 +135,7 @@ class OutageRepository(context: Context) {
                     }
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 lastError = e.localizedMessage ?: e.javaClass.simpleName
             }
 
@@ -159,6 +165,7 @@ class OutageRepository(context: Context) {
                     }
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 lastError = e.localizedMessage ?: e.javaClass.simpleName
             }
 
@@ -224,6 +231,7 @@ class OutageRepository(context: Context) {
                     }
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 lastError = e.localizedMessage ?: e.javaClass.simpleName
             }
 
@@ -283,7 +291,8 @@ class OutageRepository(context: Context) {
                 }
             }
             null
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
             null
         }
     }
@@ -412,6 +421,7 @@ class OutageRepository(context: Context) {
     }
 
     private fun fetchDayDetailInternal(date: String): DaySchedule? {
+        if (!ISO_DATE_REGEX.matches(date)) return null
         return try {
             val res = downloadWithEtag(dayDetailUrl(date), etag = null)
             if (res is HttpResult.Body) {
@@ -419,7 +429,8 @@ class OutageRepository(context: Context) {
             } else {
                 null
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
             null
         }
     }
@@ -466,13 +477,32 @@ class OutageRepository(context: Context) {
                 return HttpResult.NotModified
             }
             if (code !in 200..299) {
+                runCatching { connection.errorStream?.close() }
                 throw IOException("HTTP $code")
             }
             val newEtag = connection.getHeaderField("ETag")
-            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val body = readTextLimited(connection.inputStream, MAX_RESPONSE_BYTES)
             return HttpResult.Body(text = body, etag = newEtag)
         } finally {
             connection.disconnect()
+        }
+    }
+
+    private fun readTextLimited(stream: InputStream, maxBytes: Int): String {
+        stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IOException("Response exceeds $maxBytes bytes")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toString(Charsets.UTF_8.name())
         }
     }
 
